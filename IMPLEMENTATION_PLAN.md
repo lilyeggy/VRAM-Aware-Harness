@@ -214,8 +214,8 @@ HTTP API ── auth ── RunService ── SQLite(users/sessions/runs/attempt
 | VM-04 故障与残留处理 | P3/P4 | 注入与对账测试 | 未开始 |
 | VM-05 产物与临时分离 | P3 | 回收后产物保留检查 | 未开始 |
 | VM-06 优化策略(候选) | P6 | A/B 基准 | 未开始 |
-| REC-01 接受持久化边界 | P1 | 崩溃对账 | 未开始 |
-| REC-02 状态与事件保存 | P1/P2 | 崩溃对账 | 未开始 |
+| REC-01 接受持久化边界 | P1 | 崩溃对账 | 进行中(T1 schema 已落地) |
+| REC-02 状态与事件保存 | P1/P2 | 崩溃对账 | 进行中(T1 append-only 触发器已落地) |
 | REC-03 取消三段语义 | P3/P4 | 取消时延测试 | 未开始 |
 | REC-04 有界故障处理 | P4 | 故障套件 | 未开始 |
 | REC-05 防双活执行 | P4 | 恢复竞态测试 | 未开始 |
@@ -247,4 +247,18 @@ HTTP API ── auth ── RunService ── SQLite(users/sessions/runs/attempt
 
 ## 9. 阶段报告(逐阶段追加)
 
-_(Phase 0 报告将在决策确认后追加)_
+### Phase 1 链路 1 — 核心对象 SQLite Schema 与向前迁移（2026-12-01）
+
+- **目标与覆盖**：在唯一可写工作区 `repo/platform/` 初始化项目骨架，落地 `users / sessions / workspaces / runs / attempts / run_events` 6 张核心表、向前迁移表 `schema_migrations`，以及数据库层安全不变量（外键约束、复合外键防跨用户挂载 session/workspace、追加式事件表防 UPDATE/DELETE 触发器）。对应 SPEC `REC-01`、`REC-02`（数据层地基）与 `ISO-02/03`（DB 层兜底不变量）。
+- **测试层级**：T1（真实 SQLite 3.51.0 文件库与内存库；不主张应用层认证、权限、状态机或崩溃恢复逻辑）。
+- **决策记录**：新增 `platform/docs/decisions/ADR-002-sqlite-driver-and-migrations.md`（采用 Bun 内置 `bun:sqlite`，拒绝 `better-sqlite3`）。同步迁入 `ADR-001` 与 `CLAUDE.md`。
+- **实际执行命令与结果**：
+  1. 首次红灯（测试先行）：`bun test repo/platform/tests/integration/db.test.ts` → `Cannot find module '../../src/db/client.ts'`（0 pass / 1 fail）。
+  2. 首版实现后新增负对照（防篡改 `run_events`、防跨用户挂载 `session_id`/`workspace_id`）→ `bun test repo/platform/tests/integration/db.test.ts` → 4 pass / 2 fail（证实未加触发器与复合外键前两项违规可穿透）。
+  3. 补齐复合外键 `(session_id, user_id)` / `(workspace_id, user_id)` 与 `BEFORE UPDATE/DELETE` 触发器后发现测试 SQL 少写一个占位符（`SQLiteError: 7 values for 8 columns`），修正后重跑。
+  4. TypeScript 严格检查首次失败：`error TS5097`（未开启 `allowImportingTsExtensions`），补齐 `tsconfig.json` 后通过。
+  5. 最终验证：
+     - `repo/platform/node_modules/.bin/tsc -p repo/platform/tsconfig.json --noEmit` → exit 0（0 errors）
+     - `bun --cwd repo/platform test` → `6 pass, 0 fail, 20 expect() calls [117ms]`
+- **未覆盖项与已知限制**：尚无应用层认证（ISO-01）、对象归属查询（ISO-02）、Run 状态机与崩溃后重启对账（REC-01/02 完整验收）；数据库约束仅为最后一道防线，不能替代应用层鉴权。
+- **下一步**：Phase 1 链路 2 — 用户认证与身份凭证（ISO-01，设计并实现用户注册/登录/API Key 签发与校验）。
