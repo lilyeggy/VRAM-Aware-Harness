@@ -1,0 +1,15 @@
+ M CLAUDE.md
+D  IMPLEMENTATION_PLAN.md
+ M platform/docs/decisions/ADR-001-use-agentenv-architecture.md
+ M platform/src/db/migrations.ts
+ M platform/tests/integration/db.test.ts
+?? platform/docs/decisions/ADR-003-opaque-tokens-and-password-hashing.md
+?? platform/docs/decisions/ADR-004-separate-compute-state-storage.md
+?? platform/docs/implementation/
+?? platform/docs/issues/
+?? platform/src/api/
+?? platform/src/auth/
+?? platform/src/models/
+?? platform/src/workspace/
+?? platform/tests/integration/auth.test.ts
+?? platform/tests/integration/workspace.test.ts

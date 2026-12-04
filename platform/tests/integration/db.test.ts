@@ -17,12 +17,17 @@ describe("db schema and migrations (T1)", () => {
         .map((row) => row.name);
 
       expect(tables).toEqual([
+        "api_tokens",
         "attempts",
+        "checkpoints",
         "run_events",
         "runs",
         "schema_migrations",
         "sessions",
         "users",
+        "workspace_branches",
+        "workspace_commits",
+        "workspace_objects",
         "workspaces",
       ]);
 
@@ -32,7 +37,11 @@ describe("db schema and migrations (T1)", () => {
         )
         .all();
 
-      expect(migrations).toEqual([{ version: 1, name: "001_core_schema" }]);
+      expect(migrations).toEqual([
+        { version: 1, name: "001_core_schema" },
+        { version: 2, name: "002_auth_tokens" },
+        { version: 3, name: "003_workspace_store_and_checkpoints" },
+      ]);
     } finally {
       db.close();
     }
@@ -69,7 +78,7 @@ describe("db schema and migrations (T1)", () => {
         const migrationCount = second
           .query<{ cnt: number }, []>("SELECT COUNT(*) AS cnt FROM schema_migrations")
           .get();
-        expect(migrationCount?.cnt).toBe(1);
+        expect(migrationCount?.cnt).toBe(MIGRATIONS.length);
       } finally {
         second.close();
       }
@@ -247,13 +256,15 @@ describe("db schema and migrations (T1)", () => {
 
   test("applies incremental forward migrations and rolls back atomically on failure", () => {
     const db = openDatabase(":memory:");
+    const baseVersions = MIGRATIONS.map((m) => m.version);
+    const nextVersion = Math.max(...baseVersions) + 1;
 
     try {
       const brokenMigrations = [
         ...MIGRATIONS,
         {
-          version: 2,
-          name: "002_broken",
+          version: nextVersion,
+          name: "999_broken",
           sql: `
             CREATE TABLE partial_table (id TEXT PRIMARY KEY);
             THIS IS INVALID SQL;
@@ -263,7 +274,7 @@ describe("db schema and migrations (T1)", () => {
 
       expect(() => applyMigrations(db, brokenMigrations)).toThrow();
 
-      // Partial DDL must have been rolled back and version 2 must not be recorded
+      // Partial DDL must have been rolled back and nextVersion must not be recorded
       const partialTable = db
         .query<{ name: string }, []>(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'partial_table'",
@@ -277,14 +288,14 @@ describe("db schema and migrations (T1)", () => {
         )
         .all()
         .map((r) => r.version);
-      expect(versionsAfterFailure).toEqual([1]);
+      expect(versionsAfterFailure).toEqual(baseVersions);
 
-      // Valid forward migration applies cleanly on top of v1
+      // Valid forward migration applies cleanly on top of existing versions
       applyMigrations(db, [
         ...MIGRATIONS,
         {
-          version: 2,
-          name: "002_valid_ext",
+          version: nextVersion,
+          name: "999_valid_ext",
           sql: "CREATE TABLE ext_probe (id TEXT PRIMARY KEY);",
         },
       ]);
@@ -295,7 +306,7 @@ describe("db schema and migrations (T1)", () => {
         )
         .all()
         .map((r) => r.version);
-      expect(versionsAfterSuccess).toEqual([1, 2]);
+      expect(versionsAfterSuccess).toEqual([...baseVersions, nextVersion]);
     } finally {
       db.close();
     }

@@ -1,0 +1,164 @@
+import type { Database } from "bun:sqlite";
+import {
+  AuthError,
+  type AuthContext,
+  type IssuedToken,
+  type PublicUser,
+  type TokenKind,
+} from "../models/user.ts";
+
+export interface RegisterInput {
+  readonly email: string;
+  readonly password: string;
+}
+
+export interface LoginInput {
+  readonly email: string;
+  readonly password: string;
+}
+
+export interface IssueTokenInput {
+  readonly userId: string;
+  readonly kind: TokenKind;
+  readonly name: string;
+  /** Optional TTL in milliseconds; null/undefined means no expiration (typical for api_key). */
+  readonly ttlMs?: number | null;
+}
+
+export interface LoginResult {
+  readonly user: PublicUser;
+  readonly token: IssuedToken;
+}
+
+/** Default session token TTL: 24 hours. */
+export const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * ============================================================================
+ * Phase 1 链路 2 — 核心语义练习区（请由你亲手实现下面 6 个函数）
+ * 对应 SPEC: ISO-01 (认证可信), ISO-02 雏形 (只能吊销自己的 token)
+ *
+ * 可用的 Bun/Web 内置 API 速查（零第三方依赖）：
+ *   - 随机数：crypto.randomUUID() / crypto.getRandomValues(new Uint8Array(32))
+ *   - 哈希：  new Bun.CryptoHasher("sha256").update(str).digest("hex")
+ *   - 密码：  await Bun.password.hash(plain) / await Bun.password.verify(plain, hash)
+ *   - 查库：  db.query<Row, [string]>("SELECT ...").get(param)
+ *             db.run("INSERT / UPDATE ...", [p1, p2])
+ *
+ * 验证命令（全部跑绿即完成）：
+ *   bun --cwd repo/platform test
+ * ============================================================================
+ */
+
+/**
+ * 1. 计算明文令牌的 SHA-256 十六进制摘要（64 字符小写 hex）。
+ *    不变量：数据库中只允许存储此摘要，绝不存储明文 token。
+ */
+export function hashToken(plaintextToken: string): string {
+  throw new Error(`TODO: implement hashToken (received length=${plaintextToken.length})`);
+}
+
+/**
+ * 2. 注册用户。
+ *    要求：
+ *    - 规范化 email：trim().toLowerCase()；若不含 "@" 或长度 < 3，抛 AuthError("INVALID_INPUT", ..., 400)
+ *    - 校验 password：至少 8 个字符，否则抛 AuthError("INVALID_INPUT", ..., 400)
+ *    - 用 Bun.password.hash(password) 计算 Argon2id 哈希（绝不存明文）
+ *    - 插入 users 表（id 用 `usr_${crypto.randomUUID()}`，role 固定为 'user'，绝不接受外部传 role）
+ *    - 若 email 已存在（SQLite UNIQUE 约束冲突），抛 AuthError("EMAIL_TAKEN", ..., 409)
+ *    - 返回 PublicUser（不包含 passwordHash）
+ */
+export async function registerUser(
+  db: Database,
+  input: RegisterInput,
+): Promise<PublicUser> {
+  void db;
+  void input;
+  throw new Error("TODO: implement registerUser");
+}
+
+/**
+ * 3. 为指定用户签发令牌（session token 或 api_key）。
+ *    要求：
+ *    - 生成 32 字节（256-bit）加密随机字节，转 hex，加上前缀：
+ *        kind === "session" -> "pat_ses_<64位hex>"
+ *        kind === "api_key" -> "pat_key_<64位hex>"
+ *    - 校验 name：trim() 后不能为空，否则抛 AuthError("INVALID_INPUT", ..., 400)
+ *    - 计算 expiresAt：若 ttlMs != null，检查 ttlMs > 0，expiresAt = now + ttlMs；否则为 null
+ *    - 数据库 api_tokens 表只写入 hashToken(plaintext)，id 为 `tok_${crypto.randomUUID()}`
+ *    - 返回 IssuedToken（包含明文 token，仅此一次暴露）
+ */
+export function issueToken(
+  db: Database,
+  input: IssueTokenInput,
+  now: number = Date.now(),
+): IssuedToken {
+  void db;
+  void input;
+  void now;
+  throw new Error("TODO: implement issueToken");
+}
+
+/**
+ * 4. 邮箱+密码登录并签发一个 session token。
+ *    要求：
+ *    - 规范化 email（trim().toLowerCase()）并查 users 表
+ *    - 若用户不存在 OR Bun.password.verify 返回 false：
+ *      **必须**统一抛 AuthError("INVALID_CREDENTIALS", "Invalid email or password", 401)
+ *      （不能区分“邮箱不存在”与“密码错误”，防邮箱枚举攻击）
+ *    - 校验通过后调用 issueToken(db, { userId, kind: "session", name: "login", ttlMs: DEFAULT_SESSION_TTL_MS }, now)
+ *    - 返回 { user: PublicUser, token: IssuedToken }
+ */
+export async function loginUser(
+  db: Database,
+  input: LoginInput,
+  now: number = Date.now(),
+): Promise<LoginResult> {
+  void db;
+  void input;
+  void now;
+  throw new Error("TODO: implement loginUser");
+}
+
+/**
+ * 5. [ISO-01 核心边界] 解析并验证 HTTP Authorization 头，返回服务端可信身份 AuthContext。
+ *    要求（按“攻击者会怎么做”防守）：
+ *    - rawAuthHeader 为 null / undefined / 空串 -> 抛 AuthError("UNAUTHORIZED", ..., 401)
+ *    - 必须严格匹配 `Bearer <non-empty-token>`（大小写不敏感匹配方案名或严格 Bearer 均可，
+ *      但不能接受 Basic、空 token、多余空格段落） -> 否则 401
+ *    - 用 hashToken(rawToken) 在 api_tokens JOIN users 中查询
+ *    - 查不到 -> 401
+ *    - revoked_at !== null -> 401（已吊销立即失效）
+ *    - expires_at !== null && expires_at <= now -> 401（已过期失效）
+ *    - 通过后返回 AuthContext { userId, email, role, tokenId, tokenKind }
+ */
+export function authenticateBearerToken(
+  db: Database,
+  rawAuthHeader: string | null | undefined,
+  now: number = Date.now(),
+): AuthContext {
+  void db;
+  void rawAuthHeader;
+  void now;
+  throw new Error("TODO: implement authenticateBearerToken");
+}
+
+/**
+ * 6. [ISO-02 雏形] 吊销指定令牌（带归属检查）。
+ *    要求：
+ *    - 只能吊销属于 actorUserId 的令牌（UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL）
+ *    - 若受影响行数为 0（不存在、已吊销、或属于其他用户），抛 AuthError("TOKEN_NOT_FOUND", ..., 404)
+ *      注意：对“属于其他用户的 token”返回 404 而非 403，避免泄露该 tokenId 是否存在。
+ */
+export function revokeToken(
+  db: Database,
+  actorUserId: string,
+  tokenId: string,
+  now: number = Date.now(),
+): void {
+  void db;
+  void actorUserId;
+  void tokenId;
+  void now;
+  throw new Error("TODO: implement revokeToken");
+}

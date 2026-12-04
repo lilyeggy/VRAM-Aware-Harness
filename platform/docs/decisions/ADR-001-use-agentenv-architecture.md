@@ -18,7 +18,7 @@
 
 ## 调研过程
 
-经过两轮深度调研（详见 `../AGENT_SANDBOX_ECOSYSTEM.md`）：
+经过两轮深度调研（详见本地调研笔记 `AGENT_SANDBOX_ECOSYSTEM.md`，未入库）：
 1. 第一轮：Firecracker vs gVisor vs Docker vs Kata Containers
 2. 第二轮：Agent 生态全景（10+ 生产级方案）
 
@@ -147,8 +147,8 @@ aenv pull ubuntu:22.04 --name base
 
 ## 参考文档
 
-1. [AGENT_SANDBOX_ECOSYSTEM.md](../AGENT_SANDBOX_ECOSYSTEM.md) - 完整调研报告
-2. [AGENT_EXECUTION_MODEL_RESEARCH.md](../AGENT_EXECUTION_MODEL_RESEARCH.md) - 执行模型分析
+1. `AGENT_SANDBOX_ECOSYSTEM.md`（本地，未入库） - 完整调研报告
+2. `AGENT_EXECUTION_MODEL_RESEARCH.md`（本地，未入库） - 执行模型分析
 3. [AgentENV GitHub](https://github.com/kvcache-ai/AgentENV) - 官方仓库
 4. [Firecracker 官方文档](https://github.com/firecracker-microvm/firecracker/tree/main/docs)
 

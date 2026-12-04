@@ -1,0 +1,56 @@
+bun test v1.3.13 (bf2e2cec)
+
+tests/integration/auth.test.ts:
+43 |           password: "correct-horse-battery",
+44 |           // Attacker tries to self-escalate role on registration
+45 |           role: "admin",
+46 |         }),
+47 |       });
+48 |       expect(regRes.status).toBe(201);
+                                 ^
+error: expect(received).toBe(expected)
+
+Expected: 201
+Received: 500
+
+      at <anonymous> (/Users/mac/Desktop/resume_proj/VRAM-Aware-Harness-rebuild/repo/platform/tests/integration/auth.test.ts:48:29)
+(fail) auth HTTP + SQLite integration (T1, ISO-01) > register -> login -> /auth/me succeeds and never persists plaintext password or token [17.21ms]
+134 |         body: JSON.stringify({ email: "alice@example.com", password: "password-1234" }),
+135 |       });
+136 |       const { token } = (await loginRes.json()) as { token: { token: string } };
+137 | 
+138 |       // 1. Spoofed X-User-Id header without Bearer token must be rejected
+139 |       const spoofed = await fetch(`${srv.baseUrl}/auth/me?userId=${user.id}`, {
+                                                                         ^
+TypeError: undefined is not an object (evaluating 'user.id')
+      at <anonymous> (/Users/mac/Desktop/resume_proj/VRAM-Aware-Harness-rebuild/repo/platform/tests/integration/auth.test.ts:139:68)
+(fail) auth HTTP + SQLite integration (T1, ISO-01) > rejects spoofed identity headers, missing/malformed Authorization, and tampered token (ISO-01 negative control) [3.40ms]
+175 |       const weak = await fetch(`${srv.baseUrl}/auth/register`, {
+176 |         method: "POST",
+177 |         headers: { "content-type": "application/json" },
+178 |         body: JSON.stringify({ email: "bob@example.com", password: "short" }),
+179 |       });
+180 |       expect(weak.status).toBe(400);
+                                ^
+error: expect(received).toBe(expected)
+
+Expected: 400
+Received: 500
+
+      at <anonymous> (/Users/mac/Desktop/resume_proj/VRAM-Aware-Harness-rebuild/repo/platform/tests/integration/auth.test.ts:180:27)
+(fail) auth HTTP + SQLite integration (T1, ISO-01) > prevents email enumeration on login and rejects duplicate registration / weak password [2.11ms]
+254 |       // Alice issues a short-lived API key (60s TTL); even if body tries to spoof userId, owner stays Alice
+255 |       const keyRes = await fetch(`${srv.baseUrl}/auth/tokens`, {
+256 |         method: "POST",
+257 |         headers: {
+258 |           "content-type": "application/json",
+259 |           authorization: `Bearer ${aliceSession.token}`,
+                                         ^
+TypeError: undefined is not an object (evaluating 'aliceSession.token')
+      at <anonymous> (/Users/mac/Desktop/resume_proj/VRAM-Aware-Harness-rebuild/repo/platform/tests/integration/auth.test.ts:259:36)
+(fail) auth HTTP + SQLite integration (T1, ISO-01) > supports API key issuance, immediate revocation, expiration, and cross-user revoke isolation [2.54ms]
+
+ 0 pass
+ 4 fail
+ 2 expect() calls
+Ran 4 tests across 1 file. [35.00ms]

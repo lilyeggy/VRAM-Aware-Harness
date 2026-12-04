@@ -106,4 +106,82 @@ export const MIGRATIONS: readonly Migration[] = [
       END;
     `,
   },
+  {
+    version: 2,
+    name: "002_auth_tokens",
+    sql: `
+      CREATE TABLE api_tokens (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('session', 'api_key')),
+        name TEXT NOT NULL,
+        token_hash TEXT UNIQUE NOT NULL,
+        expires_at INTEGER,
+        revoked_at INTEGER,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+      );
+
+      CREATE INDEX idx_api_tokens_user_id ON api_tokens(user_id);
+      CREATE INDEX idx_api_tokens_token_hash ON api_tokens(token_hash);
+    `,
+  },
+  {
+    version: 3,
+    name: "003_workspace_store_and_checkpoints",
+    sql: `
+      CREATE TABLE workspace_objects (
+        hash TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        bytes BLOB NOT NULL
+      );
+
+      CREATE TABLE workspace_branches (
+        workspace_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        head_commit TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, name),
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (head_commit) REFERENCES workspace_commits(id)
+      );
+
+      CREATE TABLE workspace_commits (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        parent_commit TEXT,
+        tree_json TEXT NOT NULL,
+        message TEXT NOT NULL,
+        idempotency_key TEXT,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (parent_commit) REFERENCES workspace_commits(id),
+        UNIQUE (workspace_id, idempotency_key)
+      );
+
+      CREATE INDEX idx_workspace_commits_branch
+        ON workspace_commits(workspace_id, branch, created_at);
+
+      CREATE TABLE checkpoints (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        sandbox_snapshot_ref TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        commit_idempotency_key TEXT NOT NULL,
+        workspace_commit_id TEXT,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'committed', 'unknown', 'discarded')),
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY (run_id) REFERENCES runs(id),
+        FOREIGN KEY (attempt_id) REFERENCES attempts(id),
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (workspace_commit_id) REFERENCES workspace_commits(id),
+        UNIQUE (run_id, attempt_id)
+      );
+    `,
+  },
 ];
