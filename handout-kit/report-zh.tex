@@ -1,0 +1,280 @@
+% =============================================================================
+%  report-zh.tex -- Chinese version of the generic project report.
+%
+%  Compile:  tectonic report-zh.tex
+%        or  xelatex report-zh.tex && xelatex report-zh.tex
+% =============================================================================
+\documentclass[11pt,letterpaper]{article}
+\usepackage{handout}
+\usepackage{handout-zh}
+
+\hypersetup{
+  pdftitle={Project Atlas：构建 Agent Harness 的技术报告},
+  pdfauthor={Project Atlas 团队}
+}
+
+\begin{document}
+
+\handouttitle
+  {Project Atlas：构建 Agent Harness 的技术报告}
+  {技术报告}
+  {Project Atlas 团队}
+  {版本 1.0.0 \quad 2026 年秋}
+
+% -----------------------------------------------------------------------------
+\section{项目概述}
+
+本报告记录 Project Atlas 的设计、实现与评估。Project Atlas 是一个从零搭建的小型
+Agent 执行框架（agent harness）。系统分为两层：第一层是 LLM 流水线（pipeline），
+控制流写在代码里，模型只负责分类、阅读或写作；第二层是 Agent 执行框架，模型看到
+当前对话，选择调用工具或直接回答，框架把工具结果接回上下文。
+
+项目有三个目标：
+
+\begin{itemize}
+  \item \textbf{让每个边界显式化。} 每条流水线、每个工具都有类型化接口、明确的
+    失败模式，以及同时覆盖两者的测试。
+  \item \textbf{把模型放在可控范围内。} 循环、预算、审批规则和转录（transcript）
+    都由框架掌握；模型只提出下一步动作。
+  \item \textbf{让行为可观察。} 每次模型调用都缓存并记账，每个工具结果都写入
+    转录，每次评估对话都保存到 \code{runs/}。
+\end{itemize}
+
+后续章节按系统依赖顺序展开：第 2 节讲架构和适配器边界；第 3 节讲四条流水线；
+第 4 节讲 Agent 框架及其工具；第 5 节讲测试与评估；第 6 节给复现命令；
+第 7 节列局限和下一步。
+
+% -----------------------------------------------------------------------------
+\section{系统架构}
+
+系统分为四层。每层只负责一件事，并通过一个窄接口与上层通信。
+
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{层次} & \textbf{职责} & \textbf{主要接口} \\
+  \midrule
+  交互层   & 终端对话、审批、向用户提问 & \code{UserIO} \\
+  编排层   & 循环、预算、压缩、记忆     & \code{run_agent_session} \\
+  工具层   & 注册表、检索、终端、记忆   & \code{ToolSpec}, \code{ToolResult} \\
+  流水线层 & 优先级、摘要、BM25、问答   & \code{adapters.py} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+最重要的架构选择是\textbf{适配器边界}。测试从不导入内部模块，只调用
+\code{atlas/adapters.py} 中的函数，再由这些函数调用实现。这样带来两个结果：
+测试可以先于实现写好；内部包可以在不改测试的情况下重组。
+
+\begin{callout}{设计说明：适配器边界}
+  适配器是一层薄函数，不是第二套实现。它最多做三件事：校验或归一化输入、
+  调用一个内部函数、把结果转换成文档约定的返回类型。如果适配器里开始出现
+  分支，这些分支应该放回它背后的包里。
+\end{callout}
+
+仓库也按同样的边界划分：
+
+\begin{verbatim}
+atlas/                       your package: everthing you write lives here
+  adapters.py          the only file the tests call; ships as stubs
+  pipelines/           Part 1: priority, digest, retrieval, QA
+  agent/               Part 2: registry, loop, tools, memory
+  llm.py               the LM wrapper: cache, ledger, budget
+  types.py             shared data types
+  tokens.py            token counters used by the budgets
+  sandbox.py           one-command terminal sandbox
+  simulation/          simulated users, judge, evaluation runner
+tests/                 deterministic and live tests
+data/                  documents and the email archive
+\end{verbatim}
+
+% -----------------------------------------------------------------------------
+\section{核心流水线}
+
+四条流水线都刻意做得很小。每条都把模型作为参数传入，因此同一份代码既能跑真实
+模型，也能跑确定性的脚本模型。
+
+\subsection{邮件优先级}
+
+优先级流水线对每封邮件做一次模型调用，并从回复中解析标签和理由。难的不是调用，
+而是提示词：模型必须站在收件人的角度、按邮件发出时的时间，依据一套 rubric 区分
+“群发公告”和“点名给一个人的请求”。
+
+输出契约刻意收得很窄：
+
+\begin{lstlisting}[language=Python]
+def run_priority(email: Email, lm: LMCallable) -> dict:
+    """Return {"category": "urgent" | "normal" | "ignore",
+               "reason": str}."""
+\end{lstlisting}
+
+\subsection{每日摘要}
+
+摘要流水线建立在优先级之上，是一个多次调用的 pipeline。聚合由代码完成：分类每封
+邮件、丢掉 ignore、每个线程只保留一条、按紧急程度排序；最后一次模型调用负责写正文。
+摘要必须控制在 300 词以内，并且点名每一个紧急事项。
+
+\subsection{BM25 检索}
+
+检索是唯一不调用模型的流水线。它单遍构建倒排索引，并用 BM25 打分：
+\[
+  \operatorname{score}(q,d) =
+  \sum_{t\in q} \operatorname{IDF}(t)\cdot
+  \frac{f(t,d)\,(k_1+1)}
+       {f(t,d)+k_1\left(1-b+b\,\frac{|d|}{\operatorname{avgdl}}\right)},
+\]
+其中 $k_1=1.5$，$b=0.75$，
+$\operatorname{IDF}(t)=\ln\!\left(\frac{N-n_t+0.5}{n_t+0.5}+1\right)$。
+索引是查询能在毫秒级完成的原因：一次搜索只读查询词对应的倒排表，从不扫描整个
+语料库。
+
+\subsection{多跳问答}
+
+问答流水线把检索和模型放进一个循环。模型阅读检索到的邮件，要么给出答案，要么
+提出下一次查询。循环由代码掌握，并对每个问题强制三次搜索的 hop 预算。答案会带上
+一组支撑邮件 id；每个 id 都必须是本次调用中 search 真正返回过的邮件。
+
+\begin{callout}[problemorange]{设计决策：检索粒度}
+  索引整封邮件，还是切块？整封邮件保留上下文，但片段会比较吵；切块检索更精确，
+  却可能把一句话切断。本项目选择索引整封邮件、在查询时生成片段，这样索引简单，
+  支撑 id 也精确。
+\end{callout}
+
+% -----------------------------------------------------------------------------
+\section{Agent 执行框架}
+
+框架负责决定模型“怎么行动”。它有六项职责：注册工具、把工具渲染进提示词、
+解析模型回复、每轮最多执行一个工具调用、把上下文控制在预算内、把所有事件写入
+转录。
+
+\subsection{注册表与协议}
+
+一个工具由名称、描述、参数 JSON Schema、Python 函数和只读标志组成。注册表把
+“校验”和“执行”分开，因此未知工具或错误参数可以在请求用户审批之前就被拒绝。
+协议是纯文本：系统提示词描述工具，模型按固定格式写调用，解析器返回调用或错误。
+
+\subsection{主循环}
+
+主循环交替进行模型调用和工具执行，直到模型给出最终答案或触达某个限制。它在每次
+模型调用前检查轮数预算和 token 预算，并把格式错误的回复发回给模型，让它自行纠正。
+
+\begin{lstlisting}[language=Python]
+messages = [system_prompt + render_tools(registry.schemas()), user_message]
+while turns < config.max_turns:
+    reply = lm(messages)
+    messages.append(reply)
+    parsed = parse_response(reply)
+    if parsed.tool_call is None:
+        return final_answer(parsed)
+    result = registry.execute(parsed.tool_call.name, parsed.tool_call.args)
+    messages.append(render_result(result))
+\end{lstlisting}
+
+\subsection{工具}
+
+Agent 共有十个工具，分三组。四个包装第一部分流水线：\code{search_emails}、
+\code{read_email}、\code{email_qa}、\code{daily_digest}。两个覆盖公司文档：
+\code{search_docs}、\code{read_doc}。一个在沙箱里执行 shell 命令：
+\code{run_terminal}。三个支持记忆和交互：\code{remember}、\code{recall}、
+\code{ask_user}。
+
+\subsection{压缩与记忆}
+
+工具结果是上下文的大头。当下一次模型调用会超出
+\code{config.context_budget} 时，框架执行压缩：先丢掉最旧的工具结果；如果仍然
+放不下，再让辅助模型写一段摘要。转录永远不改，只改发给模型的消息。
+
+记忆与上下文分开。模型可以用 \code{remember} 存一条事实，用 \code{recall}
+搜索。存储是目录下的一组 JSON 文件：同一个目录的新会话能看到旧会话写的内容，
+不同目录的会话互相看不见。
+
+\subsection{交互与护栏}
+
+在 confirm 模式下，每个有副作用的调用都会先给用户看。在 auto 模式下，框架直接
+执行模型的决定，因此仍保留两条机械规则：每条终端命令都要过 deny rules；工具结果
+里的文本永远不能修改模式、审批策略或 deny rules。这些只能由用户通过配置和
+\code{set_mode} 修改。
+
+% -----------------------------------------------------------------------------
+\section{测试与评估}
+
+项目有三层测试。它们的区别在于测什么、是否调用模型、以及跑多久。
+
+\begin{center}
+\begin{tabular}{llrl}
+  \toprule
+  \textbf{测试层} & \textbf{模型调用} & \textbf{运行时间} & \textbf{目的} \\
+  \midrule
+  确定性测试 & 无             & 秒级   & 接口契约与错误处理 \\
+  实时测试   & 真实模型       & 分钟级 & 行为是否达到阈值 \\
+  评估       & 真实模型 + 模拟用户 & 分钟级 & 端到端对话 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+确定性测试就是规格说明。它覆盖每个适配器的输出形状、hop 预算、模型返回格式错误、
+工具调用被截断、工具抛异常、两个预算，以及审批规则。需要模型时，测试传入一个
+\code{ScriptedLM}，按固定列表回放，因此测试从不访问网络。
+
+实时测试测确定性测试测不到的东西：提示词是否真的给出正确标签、Agent 是否选对
+工具、对话是否达成用户目标。评估再往前一步：模拟用户带着目标和性格与 Agent 对话，
+评审模型阅读对话和工具调用后打分。
+
+% -----------------------------------------------------------------------------
+\section{运行与复现}
+
+项目需要 Python 3.11 或更新版本。在仓库根目录执行：
+
+\begin{lstlisting}[language=Python]
+uv run python data/download.py      # 校验并解压邮件档案
+uv run pytest                       # 确定性测试
+uv run pytest -m live -s            # 实时测试，打印分数
+uv run python -m atlas.chat         # 在终端里和 Agent 对话
+\end{lstlisting}
+
+不经过测试框架，也可以直接观察一条流水线：
+
+\begin{examplebox}{示例：查看一封邮件的优先级}
+\begin{lstlisting}[language=Python]
+uv run python -m atlas.show priority em-12167
+\end{lstlisting}
+
+  命令会打印标签、理由，以及这次调用的成本和耗时。代码不变时重复执行是免费的，
+  因为回复已经缓存。
+\end{examplebox}
+
+% -----------------------------------------------------------------------------
+\section{局限与下一步}
+
+\begin{itemize}
+  \item \textbf{整封邮件检索。} 支撑 id 精确，但长邮件很快吃掉上下文预算。
+    带重叠的切块是下一步最直接的改进。
+  \item \textbf{每轮只允许一个工具调用。} 协议解析简单，但模型想读三份文档就要
+    花三轮。并行调用可以降低延迟。
+  \item \textbf{没有跨会话的任务状态。} 记忆存的是事实，不是未完成的工作。
+    要恢复一个任务，需要单独的计划或 scratchpad。
+  \item \textbf{沙箱覆盖不完整。} 操作系统级 jail 并非每个平台都有；在 Windows
+    上，allowlist、超时和清空环境变量就是全部限制。
+\end{itemize}
+
+\section*{致谢}
+
+本报告由项目的设计笔记和测试套件整理而成。感谢所有阅读初稿并实际跑过复现命令的
+同学。
+
+\section*{参考文献}
+
+\refentry{Stephen E. Robertson, Steve Walker, Susan Jones, Micheline M.
+Hancock-Beaulieu, and Mike Gatford. Okapi at TREC-3. In \emph{Proceedings of
+the Third Text REtrieval Conference (TREC-3)}, pages 109--126, 1995.}
+
+\refentry{Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik
+Narasimhan, and Yuan Cao. ReAct: Synergizing reasoning and acting in language
+models. In \emph{International Conference on Learning Representations (ICLR)},
+2023.}
+
+\refentry{Shunyu Yao, Noah Shinn, Pedram Razavi, and Karthik Narasimhan.
+$\tau$-bench: A benchmark for tool-agent-user interaction in real-world
+domains. \emph{arXiv preprint arXiv:2406.12045}, 2024.}
+
+\end{document}

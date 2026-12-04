@@ -14,6 +14,13 @@
 8. 旧项目目录只读。不把旧能力当作新平台的完成证据。
 9. 讲解用中文。术语第一次出现给英文原文和一句人话解释。
 
+## 工作目录与权威文件位置（2026-12-02 整理后）
+
+- 实际开发目录是 `repo/`（独立 git 仓库，分支 `codex/rebuild-from-zero`）。所有代码、提交、阶段记录都在这里。
+- 当前方案的权威版本：`repo/platform/docs/decisions/ADR-001-use-agentenv-architecture.md`（底座为 AgentENV）。`repo/IMPLEMENTATION_PLAN.md` 已废弃，仅作历史记录，阶段计划待按 ADR-001 重写。`repo/AGENTS.md`、`repo/CLAUDE.md` 仍有效。
+- 本目录根下的 `AGENTS.md`、`CLAUDE.md`、`SPEC.md` 与 `repo/` 对应文件保持一致。
+- 过期文档已移到 `../_stale-docs-archive-2026-12-02/`（项目外），新会话不要从那里读取规则。
+
 ## Issue 记录约定（2026-12-02 起）
 
 - 每次遇到问题，在 `repo/platform/docs/issues/` 下按日期记录：文件名 `YYYY-MM-DD.md`。

@@ -1,0 +1,867 @@
+% =============================================================================
+%  project-report.tex -- 多用户 Agent 任务平台 项目作业 01
+%  组织参考 CS329Z Assignment 1：Problem 场景 + 契约 + 规则 + Deliverable。
+%  不修改 handout.sty / handout-zh.sty。
+% =============================================================================
+\documentclass[11pt,letterpaper]{article}
+\usepackage{handout}
+\usepackage{handout-zh}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+
+\hypersetup{
+  pdftitle={多用户 Agent 任务平台：项目作业 01},
+  pdfauthor={VRAM-Aware-Harness-rebuild 项目}
+}
+
+\begin{document}
+
+\handouttitle
+  {多用户 Agent 任务平台}
+  {Project Assignment 01 \quad 版本 0.3}
+  {VRAM-Aware-Harness-rebuild 项目}
+  {2026 年 12 月}
+
+% -----------------------------------------------------------------------------
+\section{Assignment Overview}
+
+这个作业要你完成一个多用户 Agent 任务平台：用户提交任务，平台确认身份、持久接受、
+排队调度，把工具放进沙箱执行，并在崩溃后恢复。它不是聊天界面，核心是\textbf{隔离、状态、调度和恢复}。
+
+\subsection{What you will implement}
+
+\begin{enumerate}
+  \item \textbf{Part 1：控制面。} 认证、Run 创建/查询/取消、归属检查、全局与
+    单用户准入和排队。
+  \item \textbf{Part 2：状态层。} Workspace 提交冲突报告，以及崩溃后的启动对账。
+  \item \textbf{Part 3：执行隔离。} AgentENV 的 \code{SandboxProvider} 适配器、
+    可用性探针、fork 安全策略和故障注入。
+  \item \textbf{Part 4：评测。} 跑 T1 和 T3，保存原始输出，写设计备忘。
+\end{enumerate}
+
+\subsection{Starting point}
+
+仓库提供了一部分基线：SQLite schema、迁移、Workspace 提交与 checkpoint，以及
+数据库和 Workspace 的 T1 测试。当前 \code{bun test} 是 \textbf{11 pass / 4 fail}：
+4 条认证测试因为 \code{src/auth/service.ts} 还是 stub 而失败。认证、Run API、
+准入、适配器和恢复都要你完成。
+
+\subsection{How to work a problem}
+
+每个 Problem 的 box 是规格说明。它给出场景、精确契约（\textbf{What the tests
+call}）、必须满足的规则，以及 Deliverable、Run、Design decision。打开 box 里
+点名的文件，把函数签名和测试当作权威；实现放在你自己的模块里，让入口函数保持
+很薄。
+
+例如，认证的入口现在长这样：
+
+\begin{lstlisting}
+export function authenticateBearerToken(
+  db: Database,
+  rawAuthHeader: string | null | undefined,
+  now: number = Date.now(),
+): AuthContext {
+  // Problem (auth): 解析 Bearer、查 api_tokens、检查吊销和过期。
+  throw new Error("NotImplemented");
+}
+\end{lstlisting}
+
+完成一个 Problem 的流程是：读 box 的规则 → 写一个会失败的测试 → 实现 →
+跑该 Problem 的测试 → 更新 \code{docs/issues/YYYY-MM-DD.md}。测试是规格的一部分，
+不要改测试来制造绿色；测试没覆盖的行为，用新测试补上。
+
+\subsection{Decisions within this assignment}
+
+结构性选择（函数签名、数据形状、必须满足的行为）由测试和 \code{SPEC.md} 固定。
+判断性选择用 \textbf{Design decision (yours)} 标出：错误码用 403 还是 404、
+fork 与 pause/resume 如何取舍、恢复时哪些状态报告未知。Problem 10 (memo) 要求
+你解释这些选择；测试只拒绝明显错误的选择，不替你选。
+
+\subsection{Provided vs. yours}
+
+\begin{center}
+\begin{tabular}{ll}
+  \toprule
+  \textbf{已提供} & \textbf{你需要完成} \\
+  \midrule
+  schema v1--v3、迁移、SQLite 连接 & 认证服务（Problem 1） \\
+  \code{db.test.ts} 6 条、\code{workspace.test.ts} 5 条 & Run API（Problem 2） \\
+  Workspace 提交/分支/checkpoint 基线 & 准入与排队（Problem 3） \\
+  ADR-001--004、fork 探针记录 & 冲突、恢复、适配器、故障注入 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+% -----------------------------------------------------------------------------
+\section{Data and Interfaces}
+
+\subsection{平台对象}
+
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{对象} & \textbf{关键字段} & \textbf{语义} \\
+  \midrule
+  User & \code{id}, \code{email}, \code{password_hash}, \code{role} & 数据归属者 \\
+  Run & \code{id}, \code{user_id}, \code{session_id}, \code{status}, \code{wait_reason} & 一次逻辑任务 \\
+  Attempt & \code{run_id}, \code{attempt_no}, \code{status} & 一次执行尝试 \\
+  Workspace & \code{id}, \code{user_id}, \code{root_path} & 持久工作区 \\
+  Commit & \code{id}, \code{tree_json}, \code{parent_commit} & 不可变工作区快照 \\
+  Checkpoint & \code{sandbox_snapshot_ref}, \code{workspace_commit_id}, \code{status} & 计算与状态的绑定 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+一个 Run 的状态机如下。非法跳转（例如 \code{completed} 回到 \code{running}）
+应该被拒绝；每次变化追加事件，而不是覆盖旧记录。
+
+\begin{center}
+\begin{tikzpicture}[
+  state/.style={draw, rounded corners=3pt, line width=0.6pt, fill=white,
+    minimum width=17mm, minimum height=7mm, align=center, font=\small},
+  arrow/.style={-{Latex[length=2mm]}, line width=0.6pt},
+  node distance=12mm
+]
+\node[state] (acc) {accepted};
+\node[state, right=of acc] (que) {queued};
+\node[state, right=of que] (run) {running};
+\node[state, right=of run] (done) {completed};
+\node[state, below=of run] (fail) {failed};
+\node[state, below=of que] (cancel) {cancelled};
+\draw[arrow] (acc) -- (que);
+\draw[arrow] (que) -- (run);
+\draw[arrow] (run) -- (done);
+\draw[arrow] (run) -- (fail);
+\draw[arrow] (que) -- (cancel);
+\draw[arrow] (run) -- (cancel);
+\end{tikzpicture}
+\end{center}
+
+\subsection{平台分层}
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, line width=0.6pt, fill=white,
+    minimum width=9.6cm, minimum height=7mm, align=center, font=\small},
+  arrow/.style={-{Latex[length=2mm]}, line width=0.6pt},
+  node distance=5mm
+]
+\node[box] (http) {HTTP 控制面：认证、Run、取消};
+\node[box, below=of http] (db) {SQLite：users / runs / run\_events / checkpoints};
+\node[box, below=of db] (ws) {Workspace Store：objects / branches / commits};
+\node[box, below=of ws] (provider) {SandboxProvider 适配器};
+\node[box, below=of provider] (aenv) {AgentENV HTTP 服务};
+\node[box, below=of aenv] (fc) {Firecracker microVM（guest Linux）};
+\foreach \a/\b in {http/db, db/ws, ws/provider, provider/aenv, aenv/fc}
+  \draw[arrow] (\a) -- (\b);
+\end{tikzpicture}
+\end{center}
+
+控制面只通过窄接口调用下层。请求处理失败不应影响已经提交的事实；沙箱可以销毁、
+替换、暂停，Workspace 提交仍然存在。
+
+\subsection{What the tests call}
+
+\begin{itemize}
+  \item 认证：\code{tests/integration/auth.test.ts} 调用 \code{src/auth/service.ts}
+    的 6 个函数。
+  \item 持久化：\code{tests/integration/db.test.ts} 直接查 SQLite 表。
+  \item 状态层：\code{tests/integration/workspace.test.ts} 调用
+    \code{src/workspace/store.ts}。
+  \item Run、准入、恢复、适配器：由你在 \code{tests/integration/} 下新增测试；
+    入口函数或 HTTP 路由就是测试边界。
+\end{itemize}
+
+\subsection{Setup and baseline}
+
+在 \code{repo/platform} 目录执行：
+
+\begin{lstlisting}
+bun install
+bun test
+node_modules/.bin/tsc -p tsconfig.json --noEmit
+\end{lstlisting}
+
+当前基线（2026-12-02）：
+
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{命令} & \textbf{结果} & \textbf{说明} \\
+  \midrule
+  \code{bun test} & 11 pass / 4 fail & 4 条认证测试是 Problem 1 的入口 \\
+  \code{db.test.ts} & 6 pass & schema、迁移、外键、追加表 \\
+  \code{workspace.test.ts} & 5 pass & 提交、fork、CAS、幂等、checkpoint \\
+  \code{tsc} & 0 errors & 严格类型检查 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+T3 需要 Linux 宿主、\code{/dev/kvm} 和 AgentENV。当前容器已停止，镜像保留：
+\begin{lstlisting}
+docker start aenv-iso
+KEY=$(docker exec aenv-iso cat /workspace/env/secrets/api-key)
+curl -H "X-API-Key: $KEY" http://127.0.0.1:18100/sandboxes
+\end{lstlisting}
+
+% -----------------------------------------------------------------------------
+\section{Part 1：控制面}
+
+控制面负责三件事：确认身份、持久接受任务、在资源不足时明确排队。三个 Problem
+按依赖顺序排列：先认证，再 Run API，最后准入。
+
+\subsection{深潜：控制面的三条不变量}
+
+控制面不是“把请求转发给执行器”。它要保证三条不变量：身份可信、接受持久化、
+资源不超卖。每条不变量都对应一种真实故障，理解故障比记住 API 更重要。
+
+\runinhead{身份可信}
+客户端可以伪造任何 header、query 或 body。如果平台相信 \code{X-User-Id}，用户 B
+就能读 A 的 Run。Opaque token 把“身份”变成服务端可验证的事实：token 是随机的，
+数据库只存摘要，校验时重新计算摘要并检查吊销/过期。JWT 的优点是无需查库，但
+无法即时吊销；对需要“登出立刻生效”的平台，这是一个真实代价。
+
+\runinhead{接受持久化}
+用户收到 202 后，任务不能因为进程退出而消失。所以 Run 和 \code{run.accepted}
+事件必须在同一个事务里；先返回后写库是典型错误。事务失败时，整个接受回滚，
+客户端收到错误，而不是一个“看起来成功”的幻觉。
+
+\runinhead{资源不超卖}
+准入要在同一事务里数活跃 Run 并决定下一个；先查数量再插入会让两个请求同时拿到
+最后一个槽位（TOCTOU）。准入还要解释等待原因：\code{global_slot} 和
+\code{user_slot} 是两种不同的等待；取消/完成/失败后必须释放槽位，否则配额泄漏。
+
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{选择} & \textbf{优点} & \textbf{代价} \\
+  \midrule
+  Opaque token & 可即时吊销，共用一套 & 每次请求查库 \\
+  JWT & 验签不查库 & 无法即时吊销 \\
+  403 & 语义清楚 & 泄露存在性 \\
+  404 & 不泄露存在性 & 需额外区分 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+失败模式：没有归属检查 $\rightarrow$ 静默越权；先 202 后写库 $\rightarrow$ 崩溃
+丢任务；准入不原子 $\rightarrow$ 超卖；取消不释放槽位 $\rightarrow$ 配额泄漏。
+后面的 Problem 就是把这些失败模式变成测试。
+
+\begin{problem}{auth}{实现认证与身份凭证}{12}
+
+用户登录后拿到 session token；程序化客户端拿到 API Key。两者都是随机的不透明
+token，数据库只存 SHA-256 摘要。密码用 Argon2id 哈希。服务端只信 token 校验
+结果，不信客户端自报的 \code{userId}。
+
+\runinhead{What the tests call}
+\begin{itemize}
+  \item \code{hashToken(token: string): string}
+  \item \code{registerUser(db, { email, password }): Promise<PublicUser>}
+  \item \code{issueToken(db, { userId, kind, name, ttlMs? }, now?): IssuedToken}
+  \item \code{loginUser(db, { email, password }, now?): Promise<LoginResult>}
+  \item \code{authenticateBearerToken(db, header, now?): AuthContext}
+  \item \code{revokeToken(db, actorUserId, tokenId, now?): void}
+\end{itemize}
+
+\runinhead{规则}
+\begin{itemize}
+  \item 邮箱规范化（trim + lowercase）；重复邮箱返回 409 \code{EMAIL_TAKEN}。
+  \item 密码至少 8 个字符；数据库只存 Argon2id 哈希。
+  \item 登录失败时，邮箱不存在和密码错误必须返回同一个 401
+    \code{INVALID_CREDENTIALS}，防止邮箱枚举。
+  \item \code{authenticateBearerToken} 严格解析 \code{Bearer} 头；token 不存在、
+    已吊销或已过期都返回 401。
+  \item 吊销只能操作自己的 token；越权或不存在返回 404 \code{TOKEN_NOT_FOUND}，
+    不泄露目标是否存在。
+\end{itemize}
+
+\deliverable 实现 \code{src/auth/service.ts}，让 \code{src/api/auth.ts} 的路由
+通过测试；不修改测试。
+
+\runline \code{bun test tests/integration/auth.test.ts}
+
+\designdecision session token 的 TTL；API Key 是否需要 scope 或过期时间；登出
+是否吊销所有 session。把选择和理由写进 Problem 10。
+
+\runinhead{常见坑} 明文存 token；把“用户不存在”和“密码错误”返回不同消息；
+接受客户端传入的 \code{role}；忘记检查 \code{revoked_at}。
+\end{problem}
+
+\begin{examplebox}{一次带伪造身份的请求}
+\begin{lstlisting}
+GET /auth/me HTTP/1.1
+X-User-Id: usr_A
+\end{lstlisting}
+
+  没有合法 Bearer token，返回 401。即使 \code{usr_A} 真的存在，服务端也不会
+  把它当作身份；身份只能来自 token 校验。
+\end{examplebox}
+
+\begin{problem}{runs}{Run 创建、查询、取消与归属检查}{12}
+
+用户提交任务后，平台要在同一事务里写 Run 和 \code{run.accepted} 事件；返回 202
+之前必须已经持久化。查询和取消只能操作自己的 Run；越权拒绝也要留审计事件。
+
+\runinhead{What the tests call}
+
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{请求} & \textbf{成功响应} & \textbf{说明} \\
+  \midrule
+  \code{POST /runs} & 202 + Run ID & 事务提交后返回 \\
+  \code{GET /runs/:id} & 200 + 状态/事件 & 只能读自己的 \\
+  \code{POST /runs/:id/cancel} & 200/202 & 三段记录 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\runinhead{规则}
+\begin{itemize}
+  \item 身份从 \code{AuthContext} 取；不从 body/query 读 \code{userId}。
+  \item Run 插入和 \code{run.accepted} 事件在同一个事务；事件 \code{seq} 单调。
+  \item 取消分三段：\code{cancel.requested}、执行停止、\code{cancel.completed}；
+    停止失败可见，不能虚报完成。
+  \item 越权读写追加审计事件，返回 403 或 404（见 Design decision）。
+\end{itemize}
+
+\deliverable Run 路由、Repository 访问层、\code{tests/integration/runs.test.ts}。
+
+\runline \code{bun test tests/integration/runs.test.ts}
+
+\designdecision 越权返回 403 还是 404？前者语义清楚，后者不泄露资源是否存在。
+
+\runinhead{常见坑} 先返回 202 再写库；取消只改状态不做三段记录；审计事件里
+写明文 token。
+\end{problem}
+
+\begin{examplebox}{归属矩阵}
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{操作} & \textbf{用户 A 的 Run} & \textbf{用户 B 的 Run} \\
+  \midrule
+  A 读取 & 允许 & 拒绝 + 审计 \\
+  A 取消 & 允许 & 拒绝 + 审计 \\
+  B 读取 & 拒绝 + 审计 & 允许 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+  拒绝不是“前端隐藏按钮”；后端必须检查，并把拒绝写进审计链。
+\end{examplebox}
+
+\begin{problem}{admission}{全局与用户级准入、排队原因}{10}
+
+全局最多同时跑 $G$ 个 Run，每个用户最多跑 $U$ 个。超限时 Run 进入
+\code{queued}，\code{wait_reason} 写明是在等全局槽位还是用户槽位。取消、完成、
+失败后释放槽位，并按策略提拔下一个。
+
+\runinhead{What the tests call}
+\begin{itemize}
+  \item \code{admitOrQueue(db, runId, limits): AdmissionDecision}
+  \item \code{releaseAndPromoteNext(db, finishedRunId): void}
+  \item 确定性执行器：脚本推进状态与事件，不调用模型或 VM。
+\end{itemize}
+
+\runinhead{规则}
+\begin{itemize}
+  \item 数活跃 Run 和决定下一个要在同一个事务里，避免两个请求抢最后一个槽位。
+  \item \code{wait_reason} 区分 \code{global_slot} 与 \code{user_slot}。
+  \item 活跃数任何时刻不为负、不超过上限；连续取消不泄漏槽位。
+  \item 等待超时和执行超时是两种不同结果。
+\end{itemize}
+
+\deliverable 准入函数、确定性执行器、\code{tests/integration/admission.test.ts}。
+
+\runline \code{bun test tests/integration/admission.test.ts}
+
+\designdecision 排队策略选 FIFO、轮转还是带老化？超时后失败、拒绝还是继续等？
+
+\runinhead{常见坑} 先查数量再插入，中间没有事务；取消只改状态不释放槽位。
+\end{problem}
+
+\begin{examplebox}{排队时间线（全局 2 个槽位，用户上限 1）}
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{时刻} & \textbf{事件} & \textbf{结果} \\
+  \midrule
+  t1 & A 提交 Run 1 & running \\
+  t2 & A 提交 Run 2 & queued（user\_slot） \\
+  t3 & B 提交 Run 3 & queued（global\_slot） \\
+  t4 & A 的 Run 1 完成 & Run 2 提拔为 running \\
+  \bottomrule
+\end{tabular}
+\end{center}
+\end{examplebox}
+
+% -----------------------------------------------------------------------------
+\section{Part 2：状态层}
+
+状态层把工作区保存成内容寻址的对象、提交树和分支。提交是不可变的；分支头用
+CAS 更新；checkpoint 把沙箱快照和 Workspace 提交绑定。
+
+\subsection{深潜：为什么不是“一行路径 + 直接改文件”}
+
+最朴素的 Workspace 是数据库里一行 \code{root_path}，工具直接改目录。它简单，但
+有三个问题：没有历史，无法回答“上一步改了什么”；并发写同一文件会静默覆盖；
+崩溃后无法判断哪些改动已经提交。内容寻址 + 提交树把文件变成不可变对象，把目录
+变成 \code{path -> hash} 的树，把一次变更变成 commit；branch 只是指向 commit 的
+名字。fork 一个分支只复制指针，不复制对象负载。
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, line width=0.6pt, fill=white,
+    minimum width=8mm, minimum height=7mm, align=center, font=\small},
+  arrow/.style={-{Latex[length=2mm]}, line width=0.6pt},
+  node distance=10mm
+]
+\node[box] (a) {A};
+\node[box, right=of a] (b) {B};
+\node[box, right=of b] (c) {C};
+\node[box, below=of b] (d) {D};
+\draw[arrow] (a) -- (b);
+\draw[arrow] (b) -- (c);
+\draw[arrow] (b) -- (d);
+\node[font=\scriptsize, above=2mm of c] {main};
+\node[font=\scriptsize, below=2mm of d] {agent};
+\end{tikzpicture}
+\end{center}
+
+CAS 解决“最后写入者获胜”的丢失更新：两个请求都读到 head=A，只有一个能把 A 改成
+B；另一个得到 0 行，必须重新读取或报告冲突。幂等键解决重试：同一请求重复到达时
+返回已有提交，不再写对象。checkpoint 把“计算快照”和“状态提交”绑定；结果不明
+时只能查询，不能重做——因为副作用可能已经发生。这是 exactly-once 不可能的直接
+后果：平台只能选择 at-least-once + 幂等/查询，或者报告未知。
+
+备选方案：整盘拷贝（简单但慢、无历史）、Git（成熟但引入外部依赖）、可变行
+（简单但无审计）。我们的选择是内容寻址 + CAS，代价是要自己处理冲突和垃圾回收。
+
+\subsection{构造：一棵内容寻址的树}
+
+\begin{examplebox}{相同内容只存一份}
+\begin{lstlisting}
+a.txt -> 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+b.txt -> 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+c.txt -> 486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7
+\end{lstlisting}
+
+  a.txt 和 b.txt 都是 hello，哈希相同，对象表只存一份；c.txt 是 world，另一个
+  对象。提交树只保存路径到哈希的映射。
+\end{examplebox}
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, line width=0.6pt, fill=white,
+    minimum width=4.2cm, minimum height=7mm, align=center, font=\small},
+  arrow/.style={-{Latex[length=2mm]}, line width=0.6pt},
+  node distance=6mm and 12mm
+]
+\node[box] (snap) {沙箱快照引用};
+\node[box, below=of snap] (commit) {Workspace 提交 ID};
+\node[box, right=of commit] (ckpt) {checkpoint};
+\draw[arrow] (snap) -- (ckpt);
+\draw[arrow] (commit) -- (ckpt);
+\node[font=\scriptsize, below=of ckpt] {两者都在，才 committed};
+\end{tikzpicture}
+\end{center}
+
+\begin{problem}{workspace_conflict}{分支冲突报告与显式合并}{10}
+
+两个分支从同一个提交分叉，各自修改同一路径。LayerFS 的 \code{branch.merge} 用
+newer-write-wins 并列出被覆盖路径；我们的 \code{SPEC ISO-06} 要求冲突可见、
+不得静默覆盖，所以不能照搬。
+
+\runinhead{What the tests call}
+\begin{itemize}
+  \item \code{diffCommits(db, baseCommit, headCommit): CommitDiff}
+  \item \code{mergeBranch(db, { source, target, expectedHead }): MergeResult}
+\end{itemize}
+
+\runinhead{规则}
+\begin{itemize}
+  \item 无冲突时用 CAS 更新目标头；\code{expectedHead} 不匹配抛
+    \code{StaleHeadError}。
+  \item 同一路径不同内容返回冲突列表（路径、双方对象哈希），不写合并提交。
+  \item 重复合并幂等；删除和修改分开报告。
+\end{itemize}
+
+\deliverable 合并接口与测试；保持现有 5 条 Workspace 测试绿色。
+
+\runline \code{bun test tests/integration/workspace.test.ts}
+
+\designdecision 冲突粒度是整文件还是内容分块？是否允许“保留双方、生成冲突文件”？
+
+\runinhead{常见坑} 冲突时仍写合并提交；先读头再更新但没有 CAS。
+\end{problem}
+
+\begin{examplebox}{同路径冲突}
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{路径} & \textbf{main 的对象} & \textbf{agent 的对象} \\
+  \midrule
+  \code{src/app.ts} & \code{2cf24dba...} & \code{486ea462...} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+  两边都改了同一个文件，\code{mergeBranch} 返回冲突，不更新目标头；由人或调用方
+  决定怎么解决。
+\end{examplebox}
+
+\begin{problem}{recovery}{启动对账与未知结果处理}{10}
+
+进程被杀后，内存状态没了，只有数据库事实可信。对账要回答：哪些 Run 还没结束？
+哪些 Attempt 还开着？哪些 checkpoint 是 \code{unknown}？
+
+\runinhead{What the tests call}
+\begin{itemize}
+  \item \code{reconcileOnStartup(db, now?): ReconcileReport}
+  \item 报告包含：恢复/重排/失败的 Run，关闭的 Attempt，解决的 checkpoint。
+\end{itemize}
+
+\runinhead{规则}
+\begin{itemize}
+  \item 已接受的 Run 不能因为进程退出而无记录消失。
+  \item 未关闭 Attempt 追加 \code{attempt.reconciled} 事件，不修改旧事件。
+  \item \code{unknown} checkpoint 只查询：提交存在 $\rightarrow$ \code{committed}；
+    不存在 $\rightarrow$ \code{pending}；不盲目重做副作用。
+  \item 重启后配额计数回到一致。
+\end{itemize}
+
+\deliverable 对账函数、崩溃注入脚本、\code{tests/integration/recovery.test.ts}。
+
+\runline \code{bun test tests/integration/recovery.test.ts}
+
+\designdecision 哪些状态可以安全重试，哪些必须报告“结果未知”？
+
+\runinhead{常见坑} 把 \code{running} 一律标记失败；把 \code{unknown} 当
+\code{pending} 直接重做；修改旧事件“修历史”。
+\end{problem}
+
+\begin{examplebox}{崩溃时间线}
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{时刻} & \textbf{动作} & \textbf{重启后的处理} \\
+  \midrule
+  t1 & Run accepted，写库 & 保留，重新排队 \\
+  t2 & Attempt running & 关闭并追加对账事件 \\
+  t3 & checkpoint unknown & 查提交；有则 committed，无则 pending \\
+  \bottomrule
+\end{tabular}
+\end{center}
+\end{examplebox}
+
+% -----------------------------------------------------------------------------
+\section{Part 3：执行隔离}
+
+这一部分只需要记住三个项目相关的概念：\textbf{VM 与容器的边界不同}、
+\textbf{快照/fork 会复制随机数状态}、\textbf{VMGenID 需要 guest 的 ACPI 才能
+发现}。
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, line width=0.6pt, fill=white,
+    minimum width=3.4cm, minimum height=7mm, align=center, font=\small},
+  arrow/.style={-{Latex[length=2mm]}, line width=0.6pt},
+  node distance=5mm and 14mm
+]
+\node[box] (host) {宿主 Linux};
+\node[box, below=of host] (kvm) {KVM};
+\node[box, below=of kvm] (fc) {Firecracker};
+\node[box, below=of fc] (guest) {guest Linux + 工具};
+\node[box, right=of fc] (snap) {快照};
+\node[box, above right=of snap] (b) {克隆 B};
+\node[box, below right=of snap] (c) {克隆 C};
+\draw[arrow] (host) -- (kvm);
+\draw[arrow] (kvm) -- (fc);
+\draw[arrow] (fc) -- (guest);
+\draw[arrow] (fc) -- (snap);
+\draw[arrow] (snap) -- (b);
+\draw[arrow] (snap) -- (c);
+\node[font=\scriptsize, below=of guest] {工具在 guest 内执行；host 通过 vsock 通信};
+\end{tikzpicture}
+\end{center}
+
+VM 有独立 guest 内核，隔离边界是硬件虚拟化；容器共享宿主内核，边界更弱。快照把
+CPU、内存和设备状态保存下来；fork 从同一快照恢复多次，初始内存页通过写时复制
+共享。CRNG 的状态也被复制；guest 要发现 VMGenID 并重新播种，通常需要 ACPI。
+
+\subsection{深潜：Agent 代码是不可信输入}
+
+威胁模型：Agent 生成的 shell 命令、文件内容、网络请求都不可信。容器共享宿主内核，
+攻击面更大；VM 有独立 guest 内核，Firecracker 通过 KVM 提供硬件虚拟化，vsock 是
+受控通道。平台必须 fail-closed：无法满足隔离要求时明确失败，不静默回退宿主机
+（\code{ISO-05}）。这不是“VM 一定更好”，而是“不可信代码需要更强边界”。
+
+快照保存 CPU、内存和设备；fork 从同一快照恢复多次，初始内存页 CoW 共享。问题在
+于 CRNG 状态和唯一标识也被复制。Linux 在 VMGenID 变化时调用
+\code{add_vmfork_randomness()} 重新播种并打印
+\code{crng reseeded due to virtual machine fork}；guest 要发现 VMGenID 需要
+ACPI。没有 ACPI 时，克隆共享随机数状态，\code{boot_id}/MAC 也可能重复。两次
+\code{urandom} 采样不同不能证明安全，因为计数器推进会制造差异。
+
+可用性：进程存在不等于工具可执行。探针必须在 guest 里执行命令并拿到退出码；
+超时、失败、沙箱已死都算不可用。故障模型分创建失败、运行中退出、清理失败；
+每种都要预先声明是恢复、重试、失败还是未知。残留资源要可见，不能虚报清理完成。
+
+\begin{problem}{adapter}{AgentENV SandboxProvider 适配器}{12}
+
+平台只关心创建、暂停、恢复、fork、销毁。适配器把这些动作翻译成 AgentENV 的
+HTTP 调用，并把错误映射成平台可识别的类型。
+
+\runinhead{What the tests call}
+\begin{lstlisting}
+interface SandboxProvider {
+  create(input: CreateSandboxInput): Promise<SandboxHandle>;
+  pause(id: string): Promise<void>;
+  resume(id: string): Promise<void>;
+  fork(id: string, count: number): Promise<SandboxHandle[]>;
+  destroy(id: string): Promise<void>;
+}
+\end{lstlisting}
+
+\runinhead{规则}
+\begin{itemize}
+  \item AgentENV 错误映射成明确类型；不能静默回退宿主机执行（\code{ISO-05}）。
+  \item fork 部分失败时，已创建的子沙箱回滚或记录为残留。
+  \item T1 用假 HTTP 测路径、头和错误；T3 跑真实闭环。
+\end{itemize}
+
+\deliverable 接口、适配器、T1 测试、T3 运行记录。
+
+\runline \code{bun test tests/integration/sandbox-adapter.test.ts}
+
+\designdecision 对需要生成密钥的 Run，fork 还是 pause/resume？如何分类？
+\end{problem}
+
+\begin{examplebox}{动作映射}
+\begin{center}
+\begin{tabular}{ll}
+  \toprule
+  \textbf{平台动作} & \textbf{AgentENV 调用} \\
+  \midrule
+  \code{create} & \code{POST /sandboxes} 或 \code{/sandboxes-cold} \\
+  \code{pause} & \code{POST /sandboxes/:id/pause} \\
+  \code{resume} & \code{POST /sandboxes/:id/resume} \\
+  \code{fork} & \code{POST /sandboxes/:id/fork} \\
+  \code{destroy} & \code{DELETE /sandboxes/:id} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+\end{examplebox}
+
+\begin{problem}{availability}{可用性以工具可执行为准}{8}
+
+进程存在不等于工具可执行。可用性探针要在 guest 里真的跑一条命令，拿到退出码；
+超时、命令失败、沙箱已死都算不可用。
+
+\runinhead{What the tests call}
+\begin{itemize}
+  \item \code{verifyUsable(handle): Promise<ProbeResult>}
+  \item \code{ProbeResult} 包含命令、退出码、耗时、失败原因。
+\end{itemize}
+
+\runinhead{规则}
+\begin{itemize}
+  \item 未通过探针的沙箱不得进入执行；失败时销毁并记录原因。
+  \item 运行中探针失败转故障处理，不继续投递工具调用。
+  \item 测试覆盖正常、命令失败、超时、沙箱已死。
+\end{itemize}
+
+\deliverable \code{verifyUsable} 与 T1/T3 测试。
+
+\runline \code{bun test tests/integration/availability.test.ts}
+
+\designdecision 探针命令和超时怎么选？太轻测不到工具链，太重拖慢创建。
+\end{problem}
+
+\begin{problem}{fork_safety}{fork 后的随机数与身份隔离}{10}
+
+AgentENV 的 fork 是内存 fork。\code{ISSUE-2026-12-02-01} 记录：guest 没有
+ACPI/VMGenID，fork 后没有重新播种 CRNG；父子 \code{boot_id} 和 MAC 相同，
+dmesg 没有 \code{crng reseeded due to virtual machine fork}。
+
+\runinhead{What the tests call}
+一段可重放的 T3 探针：fork 两个子沙箱，读 \code{/proc/uptime}、\code{boot_id}、
+MAC、\code{/sys/firmware}、dmesg；输出父子对比和判据。
+
+\runinhead{二选一}
+\begin{itemize}
+  \item \textbf{修复：} 让 guest 带 ACPI 并让 Firecracker 暴露 VMGenID，证明
+    恢复后 CRNG 被重新播种。
+  \item \textbf{策略：} 禁止对安全敏感 Run 使用 fork，改用 pause/resume，并在
+    API 返回明确原因。
+\end{itemize}
+
+\deliverable 修复或策略实现、探针脚本与原始输出；更新 issue 状态。
+
+\runline 在 T3 上运行探针；把命令和输出写入报告。
+
+\designdecision 选修复还是策略？如何判定一个 Run 是否“安全敏感”？
+\end{problem}
+
+\begin{examplebox}{实测：同一快照 fork 两次}
+\begin{lstlisting}
+父   uptime 179.65 s   boot_id b3a4581b-...
+子 1 uptime 179.58 s   boot_id b3a4581b-...
+子 2 uptime 179.59 s   boot_id b3a4581b-...
+dmesg: no "crng reseeded due to virtual machine fork"
+\end{lstlisting}
+
+  uptime 连续说明是内存 fork；boot\_id 相同说明身份被复制；没有 reseed 消息说明
+  CRNG 没有被重新播种。urandom 采样不同不能当作安全证据。
+\end{examplebox}
+
+\begin{problem}{faults}{有界故障处理与残留对账}{8}
+
+声明并实现一个支持的故障集合，至少覆盖创建失败、运行中退出、清理失败。
+
+\runinhead{What the tests call}
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{故障} & \textbf{预期结果} & \textbf{证据} \\
+  \midrule
+  创建失败 & 明确失败或有限重试 & 错误码 + 事件 \\
+  运行中退出 & 失败或报告未知 & Attempt 状态 + 对账 \\
+  清理失败 & 残留可见，不虚报完成 & 资源清单 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\runinhead{规则}
+\begin{itemize}
+  \item 每种故障预先规定“安全恢复 / 有限重试 / 明确失败 / 报告未知”。
+  \item 没有虚假 running、没有泄漏槽位、没有静默删除已承诺保留的产物。
+  \item 不支持的故障明确报告未知，不无限重试。
+\end{itemize}
+
+\deliverable 故障注入测试与残留对账逻辑。
+
+\runline \code{bun test tests/integration/faults.test.ts}
+
+\designdecision 支持范围到哪里？哪些故障明确不支持？
+\end{problem}
+
+% -----------------------------------------------------------------------------
+\section{Part 4：评测与设计备忘}
+
+\subsection{深潜：什么算证据}
+
+T0--T4 不是难度等级，而是“允许的模拟”。T1 通过不代表 T3 通过；T0 结果不能支持
+隔离或 VM 生命周期的结论。证据要可重复：命令、原始输出、版本、失败保留。负对照
+和故障注入比“正常路径跑通”更有价值；只报告最好一次、只报告通过数、用接口存在
+代替行为，都不算证据。评测还要防止 Goodhart：指标一旦成为目标，就会被优化到
+偏离原意。设计备忘要写备选、取舍、失败模式，而不是复述实现。
+
+\begin{problem}{memo}{运行评测并写设计备忘}{8}
+
+评测不是“跑一遍看看”，而是可重复的证据：命令、原始输出、版本、失败保留。
+T1 和 T3 不能互替；没有跑过的数字不写。
+
+\runinhead{What the tests call}
+\begin{itemize}
+  \item \code{bun test} 与 \code{tsc} 的原始输出。
+  \item 一次 T3 闭环：创建、执行、暂停/恢复、fork 探针；保存镜像 digest、
+    宿主信息和日志。
+\end{itemize}
+
+\runinhead{要写什么}
+1--2 页设计备忘，回答：认证为什么选 Opaque Token；越权为什么 403/404；准入
+公平性；Workspace 冲突为什么不自动覆盖；恢复哪些可重试；fork 选修复还是策略。
+明确写出未测量和未实现。
+
+\deliverable \code{docs/memo/assignment-01.md}，附原始输出路径和 issue 状态。
+
+\runline 重跑备忘里的每条命令，确认结果一致。
+
+\designdecision 你选择哪些指标作为完成标准？为什么这些指标能证明隔离和恢复？
+\end{problem}
+
+% -----------------------------------------------------------------------------
+\section{Submission and Rubric}
+
+每个 Problem 一个 commit；commit 标题写“为什么”，不是“改了什么”。提交前：
+
+\begin{itemize}
+  \item 跑 \code{bun test} 与 \code{node_modules/.bin/tsc -p tsconfig.json --noEmit}；
+  \item 把原始输出保存到 \code{docs/memo/} 或对应 issue 文档；
+  \item 不修改已提供的测试来制造绿色；新增行为用新测试覆盖；
+  \item 不提交真实密钥、token 或 \code{.env}；
+  \item 新问题按 \code{docs/issues/YYYY-MM-DD.md} 记录，并更新相关 ADR。
+\end{itemize}
+
+\begin{center}
+\begin{tabular}{llr}
+  \toprule
+  \textbf{Problem} & \textbf{主题} & \textbf{分值} \\
+  \midrule
+  1 (auth) & 认证与身份凭证 & 12 \\
+  2 (runs) & Run API 与归属检查 & 12 \\
+  3 (admission) & 准入、排队与确定性执行器 & 10 \\
+  4 (workspace\_conflict) & 冲突报告与显式合并 & 10 \\
+  5 (recovery) & 启动对账与未知结果 & 10 \\
+  6 (adapter) & AgentENV SandboxProvider & 12 \\
+  7 (availability) & 工具可执行的可用性探针 & 8 \\
+  8 (fork\_safety) & fork 随机数与身份隔离 & 10 \\
+  9 (faults) & 有界故障与残留对账 & 8 \\
+  10 (memo) & 评测与设计备忘 & 8 \\
+  \midrule
+   & \textbf{总计} & \textbf{100} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+评分看证据，不看接口是否存在：测试必须真的跑过，T3 必须真的执行过工具，报告里
+的数字必须有采集命令和原始输出。没有跑过的数字不写；没有实现的模块明确标为
+未完成。
+
+% -----------------------------------------------------------------------------
+\section{术语速查}
+
+\begin{center}
+\begin{tabular}{p{0.22\textwidth}p{0.72\textwidth}}
+  \toprule
+  \textbf{术语} & \textbf{一句话解释} \\
+  \midrule
+  snapshot & 保存 VM 的 CPU、内存和设备状态，恢复时从同一状态继续。 \\
+  fork & 从同一快照恢复出多台 VM；初始内存页通过写时复制共享。 \\
+  copy-on-write & 先共享，写的时候再复制。 \\
+  CRNG & guest 内核的密码学随机数生成器。 \\
+  VMGenID & 快照恢复时变化的虚拟代际 ID，用于重新播种 CRNG。 \\
+  ACPI & 让 guest 发现虚拟设备的标准接口。 \\
+  vsock & host 与 guest 之间的虚拟 socket 通道。 \\
+  WAL & SQLite 的预写日志，先写日志再改数据。 \\
+  CAS & 比较并交换；更新前检查当前值。 \\
+  content-addressed & 用内容哈希当名字，相同内容只存一份。 \\
+  checkpoint & 把沙箱快照引用和工作区提交绑定。 \\
+  idempotency & 同一操作重复执行，结果一样。 \\
+  Opaque token & 服务端签发的随机凭证，数据库只存摘要。 \\
+  Argon2id & 内存硬的密码哈希算法。 \\
+  T0--T4 & 从纯逻辑到真实 VM/评测的测试层级。 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\section*{References}
+
+\refentry{Firecracker contributors. Firecracker snapshotting documentation:
+snapshot support and the \mbox{VMGenID} device limitation. 2026.
+\url{https://github.com/firecracker-microvm/firecracker}.}
+
+\refentry{Linux kernel contributors. \emph{drivers/virt/vmgenid.c} and
+\emph{drivers/char/random.c}: the VM fork reseeding path. Linux kernel source,
+2026.}
+
+\refentry{Ephemeral-AI-Lab. LayerFS concepts: durable layers, branches,
+commits, and workspaces. GitHub repository, 2026.}
+
+\refentry{kvcache-ai. AgentENV: running agent environments at scale. 2026.
+\url{https://github.com/kvcache-ai/AgentENV}.}
+
+\end{document}

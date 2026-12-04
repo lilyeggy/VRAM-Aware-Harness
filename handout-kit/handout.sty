@@ -1,0 +1,239 @@
+% =============================================================================
+%  handout.sty
+%  A reusable LaTeX style that reproduces the typographic system of the
+%  CS329Z "Building an Agent Harness" assignment handout.
+%
+%  Engine: XeLaTeX or LuaLaTeX (fontspec + unicode-math).
+%  Paper:  US Letter, 1 inch margins, 11 pt Latin Modern, 8.95 pt DejaVu Mono.
+%
+%  Compile with:   tectonic sample.tex
+%              or  xelatex sample.tex
+% =============================================================================
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{handout}[2026/12/02 v1.0 CS329Z-style assignment handout]
+
+% -----------------------------------------------------------------------------
+% 1. Fonts
+% -----------------------------------------------------------------------------
+\RequirePackage{fontspec}
+
+\setmainfont{lmroman10-regular.otf}[
+  BoldFont       = lmroman10-bold.otf,
+  ItalicFont     = lmroman10-italic.otf,
+  BoldItalicFont = lmroman10-bolditalic.otf,
+  Ligatures      = TeX
+]
+\setsansfont{lmsans10-regular.otf}[
+  BoldFont       = lmsans10-bold.otf,
+  ItalicFont     = lmsans10-oblique.otf,
+  BoldItalicFont = lmsans10-boldoblique.otf,
+  Ligatures      = TeX
+]
+% 0.82 x body size => 8.95 pt, exactly the size used in the original handout.
+\setmonofont{DejaVuSansMono.ttf}[
+  Scale          = 0.82,
+  BoldFont       = DejaVuSansMono-Bold.ttf,
+  ItalicFont     = DejaVuSansMono-Oblique.ttf,
+  BoldItalicFont = DejaVuSansMono-BoldOblique.ttf
+]
+
+\RequirePackage{amsmath}
+\RequirePackage{unicode-math}
+\setmathfont{latinmodern-math.otf}
+
+% -----------------------------------------------------------------------------
+% 2. Page geometry and colour
+% -----------------------------------------------------------------------------
+\RequirePackage[letterpaper,margin=1in]{geometry}
+\RequirePackage{microtype}
+\RequirePackage{xcolor}
+
+\definecolor{tipblue}{HTML}{0074D9}
+\definecolor{problemorange}{HTML}{FF851B}
+\definecolor{examplegray}{HTML}{262626}
+\definecolor{rulegray}{HTML}{666666}
+\definecolor{codeblue}{HTML}{4B69C6}
+\definecolor{codered}{HTML}{B32E26}
+\definecolor{codegray}{HTML}{737373}
+
+% -----------------------------------------------------------------------------
+% 3. Paragraphs, headings, page style
+% -----------------------------------------------------------------------------
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6.5pt plus 1pt minus 1pt}
+\setlength{\emergencystretch}{2em}
+\clubpenalty=1000
+\widowpenalty=1000
+
+\RequirePackage{titlesec}
+\titleformat{\section}{\Large\bfseries}{\thesection}{1em}{}
+\titlespacing*{\section}{0pt}{12pt plus 3pt minus 2pt}{4.5pt}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.7em}{}
+\titlespacing*{\subsection}{0pt}{12pt plus 2pt minus 2pt}{4pt}
+\titleformat{\subsubsection}{\normalsize\bfseries}{\thesubsubsection}{0.6em}{}
+\titlespacing*{\subsubsection}{0pt}{12pt plus 2pt minus 2pt}{6pt}
+
+\pagestyle{plain}                 % centred page number, no running header
+\setlength{\footskip}{30pt}
+
+\RequirePackage{enumitem}
+\setlist[enumerate,1]{leftmargin=27.3pt,labelsep=6pt,topsep=2pt,itemsep=6pt,parsep=0pt}
+\setlist[itemize,1]{leftmargin=27.3pt,labelsep=6pt,topsep=2pt,itemsep=6pt,parsep=0pt}
+\setlist[enumerate,2]{leftmargin=22pt,labelsep=5pt,topsep=1pt,itemsep=0pt,parsep=0pt}
+
+\RequirePackage{booktabs}
+\RequirePackage{array}
+
+% -----------------------------------------------------------------------------
+% 4. Inline helpers
+% -----------------------------------------------------------------------------
+% \code{...}: monospace identifier, underscores and other specials are safe.
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+
+% Bold run-in headings used throughout the handout.
+\newcommand{\runinhead}[1]{\par\noindent\textbf{#1}\par\nopagebreak}
+\newcommand{\deliverable}{\par\noindent\textbf{Deliverable:}\ }
+\newcommand{\runline}{\par\noindent\textbf{Run:}\ }
+\newcommand{\designdecision}{\par\noindent\textbf{Design decision (yours):}\ }
+
+% A blue, monospaced API signature line.
+% \api{run_bm25_build:}{(docs: list[str]) -> index}{Index a corpus.}
+\newcommand{\api}[3]{%
+  \par\vspace{1pt}\noindent\hangindent=16.4pt\hangafter=1
+  \textbf{\code{#1}}\ \textcolor{codeblue}{\code{#2}}\ #3\par
+}
+
+% Inline bold label with a hanging indent, used for rubric labels and test kinds.
+% \itemhead{urgent}{The email asks ...}
+\newcommand{\itemhead}[2]{%
+  \par\noindent\hangindent=16.4pt\hangafter=1
+  \textbf{\code{#1}}\hspace{5pt}#2\par
+}
+
+% -----------------------------------------------------------------------------
+% 5. Boxes
+% -----------------------------------------------------------------------------
+\RequirePackage[most]{tcolorbox}
+
+\tcbset{
+  handoutbox/.style={
+    enhanced,
+    breakable,
+    colback=white,
+    colbacktitle=white,
+    boxrule=1.5pt,
+    arc=0pt,
+    outer arc=0pt,
+    left=28.5pt,
+    right=18.0pt,
+    top=12pt,
+    bottom=9pt,
+    lefttitle=10.9pt,
+    righttitle=10.9pt,
+    toptitle=6.5pt,
+    fonttitle=\bfseries\normalsize,
+    coltitle=black,
+    titlerule=0pt,
+    bottomtitle=0.5pt,
+    overlay unbroken and first={\draw[rulegray,line width=0.4pt]
+      ([xshift=15.2pt,yshift=-25.2pt]frame.north west) --
+      ([xshift=-15.2pt,yshift=-25.2pt]frame.north east);},
+    before skip=10pt plus 2pt,
+    after skip=10pt plus 2pt,
+    before upper={\setlength{\parskip}{6.5pt plus 1pt minus 1pt}}
+  }
+}
+
+% Numbered problem box.  Usage:
+%   \begin{problem}{slug}{Title}{points}
+%     ...
+%   \end{problem}
+% Cross-reference with \probref{slug}.
+\newtcolorbox[auto counter]{problem}[3]{
+  handoutbox,
+  colframe=problemorange,
+  title={Problem~\thetcbcounter\ (\code{#1}): #2 (#3 points)},
+  label={prob:#1}
+}
+\newcommand{\probref}[1]{Problem~\ref{prob:#1}~(\code{#1})}
+
+% Generic callout.  Usage:
+%   \begin{callout}{Title} ... \end{callout}                  % blue
+%   \begin{callout}[problemorange]{Title} ... \end{callout}  % orange
+%   \begin{callout}[examplegray]{Title} ... \end{callout}    % grey
+\newtcolorbox{callout}[2][tipblue]{
+  handoutbox,
+  colframe=#1,
+  title={#2}
+}
+
+% Blue advice box.  Usage: \begin{tipbox}{Low-Budget Tip: ...} ... \end{tipbox}
+\newtcolorbox{tipbox}[1]{
+  handoutbox,
+  colframe=tipblue,
+  title={#1}
+}
+
+% Dark-grey worked-example box.
+\newtcolorbox{examplebox}[1]{
+  handoutbox,
+  colframe=examplegray,
+  title={#1}
+}
+
+% -----------------------------------------------------------------------------
+% 6. Code
+% -----------------------------------------------------------------------------
+\RequirePackage{listings}
+\lstdefinestyle{handout}{
+  basicstyle=\ttfamily\fontsize{11}{13.55}\selectfont,
+  keywordstyle=\color{codeblue},
+  commentstyle=\color{codegray},
+  stringstyle=\color{codered},
+  numberstyle=\ttfamily\color{codegray},
+  showstringspaces=false,
+  keepspaces=true,
+  columns=fullflexible,
+  breaklines=true,
+  frame=none,
+  aboveskip=6pt,
+  belowskip=6pt,
+  xleftmargin=0pt,
+  xrightmargin=0pt,
+  tabsize=2
+}
+\lstset{style=handout}
+
+% -----------------------------------------------------------------------------
+% 7. Title block and references
+% -----------------------------------------------------------------------------
+% \handouttitle{Title}{Version}{Staff}{Term}
+\newcommand{\handouttitle}[4]{%
+  \thispagestyle{plain}%
+  \vspace*{-37.6pt}%
+  \begin{center}
+    {\LARGE #1\par}
+    \vspace{16pt}
+    {\large #2\par}
+    \vspace{12pt}
+    {\normalsize #3\par}
+    \vspace{12pt}
+    {\normalsize #4\par}
+  \end{center}
+  \vspace{9.9pt}%
+}
+
+% Hanging-indent reference entry (author-year style, no bracket labels).
+\newcommand{\refentry}[1]{%
+  \par\noindent\hangindent=1.5em\hangafter=1 #1\par
+}
+
+% -----------------------------------------------------------------------------
+% 8. Hyperlinks
+% -----------------------------------------------------------------------------
+\RequirePackage[hidelinks]{hyperref}
+\hypersetup{
+  colorlinks=false,
+  pdfborder={0 0 0},
+  bookmarksnumbered=true
+}

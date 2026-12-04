@@ -1,0 +1,32 @@
+% =============================================================================
+%  handout-zh.sty
+%  Chinese (Simplified) support for the handout style.
+%
+%  Load after handout.sty:
+%      \usepackage{handout}
+%      \usepackage{handout-zh}
+%
+%  Uses the Fandol fonts shipped with TeX Live, so the document compiles on
+%  macOS, Linux, Windows and Overleaf without depending on system fonts.
+%  To use a system font instead, replace the three \setCJK... lines, e.g.
+%      \setCJKmainfont{Songti SC}[BoldFont=Songti SC Bold]
+% =============================================================================
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{handout-zh}[2026/12/02 v1.0 Chinese support]
+
+\RequirePackage{xeCJK}
+
+\setCJKmainfont{FandolSong-Regular.otf}[
+  BoldFont   = FandolSong-Bold.otf,
+  ItalicFont = FandolKai-Regular.otf
+]
+\setCJKsansfont{FandolHei-Regular.otf}[
+  BoldFont = FandolHei-Bold.otf
+]
+\setCJKmonofont{FandolFang-Regular.otf}
+
+% Keep Chinese and Latin at a comfortable distance without changing the
+% line grid.
+\xeCJKsetup{
+  CJKecglue = {\hskip 0.12em plus 0.04em minus 0.04em}
+}

@@ -1,0 +1,325 @@
+% =============================================================================
+%  report.tex -- a generic project report using the handout style.
+%
+%  This is deliberately *not* an assignment skeleton.  Sections, boxes and
+%  tables are optional building blocks; delete or reorder them to fit your
+%  project.  Replace the placeholders (Project Atlas, component names,
+%  numbers) with your own material.
+%
+%  Compile:  tectonic report.tex
+%        or  xelatex report.tex
+% =============================================================================
+\documentclass[11pt,letterpaper]{article}
+\usepackage{handout}
+
+\hypersetup{
+  pdftitle={Project Atlas: Building an Agent Harness},
+  pdfauthor={Project Atlas Team}
+}
+
+\begin{document}
+
+\handouttitle
+  {Project Atlas: Building an Agent Harness}
+  {Technical Report}
+  {Project Atlas Team}
+  {Version 1.0.0 \quad Fall 2026}
+
+% -----------------------------------------------------------------------------
+\section{Overview}
+
+This report documents the design, implementation, and evaluation of Project
+Atlas, a small agent harness built from first principles. The system has two
+layers. The first is a set of LLM pipelines: programs whose control flow lives
+in code, with the model called only to classify, read, or write. The second is
+an agent harness: a loop in which the model sees the conversation so far,
+chooses a tool or chooses to answer, and continues from the result.
+
+The project has three goals:
+
+\begin{itemize}
+  \item \textbf{Make every boundary explicit.} Each pipeline and each tool has a
+    typed interface, a small set of failure modes, and a test that exercises
+    both.
+  \item \textbf{Keep the model on a short leash.} The harness owns the loop, the
+    budgets, the approval rules, and the transcript; the model only proposes
+    the next action.
+  \item \textbf{Make behavior observable.} Every model call is cached and
+    logged, every tool result is recorded, and every evaluation conversation is
+    saved under \code{runs/}.
+\end{itemize}
+
+The rest of the report follows the dependency order of the system. Section~2
+describes the architecture and the adapter boundary. Section~3 covers the four
+pipelines. Section~4 covers the agent harness and its tools. Section~5 explains
+the test suites and the evaluation. Section~6 gives the commands needed to
+reproduce the results, and Section~7 lists the limitations we would address
+next.
+
+% -----------------------------------------------------------------------------
+\section{System Architecture}
+
+The system is organized into four layers. Each layer has one responsibility and
+communicates with the layer above it through a narrow interface.
+
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{Layer} & \textbf{Responsibility} & \textbf{Main interface} \\
+  \midrule
+  Interface   & terminal chat, approvals, user questions & \code{UserIO} \\
+  Orchestration & loop, budgets, compaction, memory     & \code{run_agent_session} \\
+  Tools       & registry, retrieval, terminal, memory   & \code{ToolSpec}, \code{ToolResult} \\
+  Pipelines   & priority, digest, BM25, question answering & \code{adapters.py} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The most important architectural choice is the \emph{adapter boundary}. Tests
+never import an internal module. They call the functions in
+\code{atlas/adapters.py}, and those functions call into the
+implementation. This has two consequences: the tests can be written before the
+implementation exists, and the internal package can be reorganized without
+touching a single test.
+
+\begin{callout}{Design note: the adapter boundary}
+  An adapter is a thin function, not a second implementation. It should do at
+  most three things: validate or normalize its inputs, call one internal
+  function, and translate the result into the documented return type. If an
+  adapter grows branches, the branches belong in the package behind it.
+\end{callout}
+
+The repository is split the same way:
+
+\begin{verbatim}
+atlas/                       your package: every file you write goes here
+  adapters.py          the only file the tests call; ships as stubs
+  pipelines/           Part 1: priority, digest, retrieval, QA
+  agent/               Part 2: registry, loop, tools, memory
+  llm.py               the LM wrapper: cache, ledger, budget
+  types.py             shared data types
+  tokens.py            token counters used by the budgets
+  sandbox.py           one-command terminal sandbox
+  simulation/          simulated users, judge, evaluation runner
+tests/                 deterministic and live tests
+data/                  documents and the email archive
+\end{verbatim}
+
+% -----------------------------------------------------------------------------
+\section{Pipelines}
+
+The four pipelines are deliberately small. Each one takes the model as an
+argument, so the same code runs against a real model in production and against
+a scripted model in the deterministic tests.
+
+\subsection{Email priority}
+
+The priority pipeline makes one model call per email and parses a label and a
+reason from the reply. The hard part is not the call; it is the prompt. The
+model must judge the email from the recipient's point of view, at the time it
+was sent, using a rubric that distinguishes a mass announcement from a request
+addressed to one person.
+
+The output contract is intentionally narrow:
+
+\begin{lstlisting}[language=Python]
+def run_priority(email: Email, lm: LMCallable) -> dict:
+    """Return {"category": "urgent" | "normal" | "ignore",
+               "reason": str}."""
+\end{lstlisting}
+
+\subsection{Daily digest}
+
+The digest pipeline is a multi-call pipeline built on top of priority. The code
+does the aggregation---classify each email, drop the ignore pile, keep one item
+per thread, order by urgency---and a final model call writes the prose. The
+digest must stay under 300 words and must name every urgent item.
+
+\subsection{BM25 retrieval}
+
+Retrieval is the one pipeline with no model call. It builds an inverted index in
+a single pass and scores documents with BM25:
+\[
+  \operatorname{score}(q,d) =
+  \sum_{t\in q} \operatorname{IDF}(t)\cdot
+  \frac{f(t,d)\,(k_1+1)}
+       {f(t,d)+k_1\left(1-b+b\,\frac{|d|}{\operatorname{avgdl}}\right)},
+\]
+with $k_1=1.5$, $b=0.75$, and
+$\operatorname{IDF}(t)=\ln\!\left(\frac{N-n_t+0.5}{n_t+0.5}+1\right)$.
+The index is the reason a query can be answered in milliseconds: a search reads
+only the postings of the query's terms, never the whole corpus.
+
+\subsection{Question answering}
+
+The QA pipeline combines retrieval with a model in a loop. The model reads the
+retrieved emails and either answers or proposes the next search query. The code
+owns the loop and enforces a hop budget of three searches per question. The
+answer is returned with a list of supporting email ids; every id must be an
+email that search actually returned during that call.
+
+\begin{callout}[problemorange]{Design decision: retrieval granularity}
+  Index whole emails or split them into chunks? Whole emails preserve context
+  but make snippets noisy; chunks retrieve precisely but can cut a sentence in
+  half. This project indexes whole emails and builds snippets at search time,
+  which keeps the index simple and makes the support ids exact.
+\end{callout}
+
+% -----------------------------------------------------------------------------
+\section{The Agent Harness}
+
+The harness is the part of the system that decides \emph{how} the model acts.
+It has six responsibilities: register tools, render them into the prompt, parse
+the model's reply, execute at most one call per turn, keep the context within a
+budget, and record everything in a transcript.
+
+\subsection{Registry and protocol}
+
+A tool is a name, a description, a JSON Schema for its arguments, a Python
+function, and a read-only flag. The registry validates a call separately from
+executing it, so an unknown tool or a bad argument can be rejected before the
+user is asked to approve anything. The protocol is plain text: the system prompt
+describes the tools, the model writes a call in a fixed format, and the parser
+returns either a call or an error.
+
+\subsection{The loop}
+
+The loop alternates model calls and tool executions until the model gives a
+final answer or a limit is reached. It checks the turn budget and the token
+budget before each call, and it sends malformed replies back to the model so it
+can correct itself.
+
+\begin{lstlisting}[language=Python]
+messages = [system_prompt + render_tools(registry.schemas()), user_message]
+while turns < config.max_turns:
+    reply = lm(messages)
+    messages.append(reply)
+    parsed = parse_response(reply)
+    if parsed.tool_call is None:
+        return final_answer(parsed)
+    result = registry.execute(parsed.tool_call.name, parsed.tool_call.args)
+    messages.append(render_result(result))
+\end{lstlisting}
+
+\subsection{Tools}
+
+The agent has ten tools in three groups. Four wrap the Part~1 pipelines:
+\code{search_emails}, \code{read_email}, \code{email_qa}, and
+\code{daily_digest}. Two cover the company documents: \code{search_docs} and
+\code{read_doc}. One runs a shell command in a sandbox: \code{run_terminal}.
+Three support memory and interaction: \code{remember}, \code{recall}, and
+\code{ask_user}.
+
+\subsection{Compaction and memory}
+
+Tool results are the bulk of the context. When the next model call would
+exceed the context budget in \code{config.context_budget}, the harness
+compacts: it drops the oldest tool results first, then asks the auxiliary model
+for a summary if it still does not fit. The transcript is never modified; only
+the messages sent to the model are.
+
+Memory is separate from the context. The model can store a fact with
+\code{remember} and search for it with \code{recall}. The store is a directory
+of JSON files, so a new session with the same directory can use what an earlier
+session wrote, and a session with a different directory sees nothing.
+
+\subsection{Interaction and guardrails}
+
+In confirm mode, every side-effecting call is shown to the user before it runs.
+In auto mode, the harness executes the model's decision directly, so two
+mechanical rules still apply: a tuple of deny rules is checked against every
+terminal command, and text arriving in a tool result can never change the mode,
+the approval policy, or the deny rules. Those are set by the user and nowhere
+else.
+
+% -----------------------------------------------------------------------------
+\section{Testing and Evaluation}
+
+The project has three test layers. They differ in what they exercise, whether
+they call a model, and how long they take.
+
+\begin{center}
+\begin{tabular}{llrl}
+  \toprule
+  \textbf{Suite} & \textbf{Model calls} & \textbf{Runtime} & \textbf{Purpose} \\
+  \midrule
+  Deterministic & none            & seconds & contracts and error handling \\
+  Live          & real model      & minutes & behavior against thresholds \\
+  Evaluation    & real + simulated & minutes & end-to-end conversations \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The deterministic suite is the specification. It covers the output shape of
+every adapter, the hop budget, malformed model replies, cut-off tool calls,
+tool exceptions, both budgets, and the approval rules. Where the code needs a
+model, the suite passes a \code{ScriptedLM} that replays a fixed list of
+replies, so the tests never touch the network.
+
+The live suite measures what the deterministic tests cannot: whether a prompt
+actually produces the right label, whether the agent chooses the right tool,
+and whether a conversation reaches the user's goal. The evaluation adds
+simulated users with goals and dispositions, plus a judge model that reads the
+dialogue and the tool calls.
+
+% -----------------------------------------------------------------------------
+\section{Running the Project}
+
+The project runs on Python 3.11 or newer. From the repository root:
+
+\begin{lstlisting}[language=Python]
+uv run python data/download.py      # verify and unpack the archive
+uv run pytest                       # deterministic tests
+uv run pytest -m live -s            # live tests, with scores
+uv run python -m atlas.chat    # talk to the agent
+\end{lstlisting}
+
+A single pipeline can be inspected without the test harness:
+
+\begin{examplebox}{Example: inspect one email}
+\begin{lstlisting}[language=Python]
+uv run python -m atlas.show priority em-12167
+\end{lstlisting}
+
+  The command prints the label, the reason, and the cost and time of the call.
+  Repeating it with unchanged code is free because the reply is cached.
+\end{examplebox}
+
+% -----------------------------------------------------------------------------
+\section{Limitations and Next Steps}
+
+\begin{itemize}
+  \item \textbf{Whole-email retrieval.} It keeps support ids exact, but long
+    emails consume the context budget quickly. Chunking with overlap is the
+    obvious next step.
+  \item \textbf{One tool call per turn.} The protocol is simple to parse, but a
+    model that wants to read three documents must take three turns. Parallel
+    calls would reduce latency.
+  \item \textbf{No cross-session task state.} Memory stores facts, not
+    unfinished work. A resumed task needs a separate plan or scratchpad.
+  \item \textbf{Sandbox coverage.} The OS jail is not available on every
+    platform; on Windows the allowlist, timeout, and scrubbed environment are
+    the only limits.
+\end{itemize}
+
+\section*{Acknowledgements}
+
+This report was assembled from the project's design notes and test suite.
+Thanks to everyone who reviewed early drafts and ran the reproduction commands.
+
+\section*{References}
+
+\refentry{Stephen E. Robertson, Steve Walker, Susan Jones, Micheline M.
+Hancock-Beaulieu, and Mike Gatford. Okapi at TREC-3. In \emph{Proceedings of
+the Third Text REtrieval Conference (TREC-3)}, pages 109--126, 1995.}
+
+\refentry{Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik
+Narasimhan, and Yuan Cao. ReAct: Synergizing reasoning and acting in language
+models. In \emph{International Conference on Learning Representations (ICLR)},
+2023.}
+
+\refentry{Shunyu Yao, Noah Shinn, Pedram Razavi, and Karthik Narasimhan.
+$\tau$-bench: A benchmark for tool-agent-user interaction in real-world
+domains. \emph{arXiv preprint arXiv:2406.12045}, 2024.}
+
+\end{document}
