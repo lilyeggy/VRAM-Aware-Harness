@@ -1,20 +1,35 @@
-# VRAM-Aware Harness - Rebuild Project
+# VRAM-Aware Harness - 多用户 Agent 任务平台
 
-> **多用户 Agent 任务平台：准入 / 调度 / 隔离 / 溯源**
->
-> 🚧 **当前状态**：Phase 1 实施中（重建项目，`codex/rebuild-from-zero` 分支）
+> **准入 / 调度 / 隔离 / 溯源**
 
 ---
 
-## ⚠️ 重要说明
+## 🧭 这个仓库里有什么（先看这张表，别被目录名骗了）
 
-本项目处于**重建阶段**：
+仓库里同时存在**两套东西**，能力差距很大：
 
-- **旧代码**（`src/`、`tests/`、`scripts/` 等）：只读参考，不修改
-- **新平台**（`platform/` 目录）：正在实施中
-- **目标**：基于 AgentENV 架构，构建多用户 Agent 任务平台
+| | 已实现的系统 | 重建中的 `platform/` |
+|---|---|---|
+| 位置 | 根目录 `src/` `tests/` `scripts/` `guest/` `web/` | `platform/` |
+| 代码量 | 约 6.0 万行（src 2.5 万 + tests 2.3 万 + scripts 1.1 万） | 约 0.36 万行 |
+| 测试 | 154 个文件，717 条，`bun test ./tests` 约 18s | 21 条 |
+| 覆盖 | sandbox 隔离与 broker、microVM 生命周期、租约与调度、checkpoint 恢复、LLM gateway、MCP、计费、审计 | 认证、Run 生命周期、准入与排队 |
+| 状态 | 可运行，跑绿 | Phase 1 完成，Phase 2+ 未开始 |
 
-**旧项目说明**：见 [README.old.md](./README.old.md)
+**根目录那套才是这个项目的主体。** `platform/` 是按 `AGENTS.md` 的验证纪律重新起的一小片，
+用来练习"先写失败测试、再写实现、数字必须可复现"，不是对老系统的替代品。
+
+---
+
+## ⚠️ 协作边界
+
+- **旧代码**（`src/`、`tests/`、`scripts/` 等）：默认只读。它是已实现、已部署的系统，
+  不修改、不删除、不"迁移"。
+- **新平台**（`platform/` 目录）：正在实施中，按 `AGENTS.md` 的 T0–T4 分层验证。
+- **新平台不得把"旧项目有 X"当作"新平台已具备 X"**——但反过来，
+  写简历或面试时**必须**说清楚哪些能力属于已实现的系统。
+
+**旧项目完整说明**：见 [README.old.md](./README.old.md)。
 
 ---
 
@@ -26,6 +41,10 @@
 - [AGENTS.md](./AGENTS.md) - 协作规范、验证标准、测试层级
 - [SPEC.md](./SPEC.md) - 需求规格（v0.1）
 - [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) - 分阶段实施计划
+
+### 已实现系统的台账与接入
+- VM 启动加速的**持续台账**（每条优化的背景/机制/实测/代价/提交）见 `docs/vm-startup-optimizations.zh-CN.md`。
+- MCP 工具接入（Phase 4，§9.8 v1.4）见 `.env.example` 的 `HARNESS_MCP_SERVERS`：stdio MCP server 的工具以 `mcp__<server>__<tool>` 暴露，调用仍经过 ToolGateway 的策略守卫、PREPARED 记账与审计；烟测脚本 `scripts/mcp-smoke.ts`。
 
 ### 技术调研
 - [AGENT_SANDBOX_ECOSYSTEM.md](./AGENT_SANDBOX_ECOSYSTEM.md) - 沙箱方案全景调研（10+ 方案对比）
