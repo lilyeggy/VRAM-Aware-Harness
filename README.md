@@ -1,20 +1,39 @@
-# VRAM-Aware Harness - Rebuild Project
+# VRAM-Aware Harness - 多用户 Agent 任务平台
 
-> **多用户 Agent 任务平台：准入 / 调度 / 隔离 / 溯源**
->
-> 🚧 **当前状态**：Phase 1 实施中（重建项目，`codex/rebuild-from-zero` 分支）
+> **准入 / 调度 / 隔离 / 溯源**
 
 ---
 
-## ⚠️ 重要说明
+## 🧭 这个仓库里有什么（先看这张表，别被目录名骗了）
 
-本项目处于**重建阶段**：
+仓库里同时存在**两套东西**，能力差距很大：
 
-- **旧代码**（`src/`、`tests/`、`scripts/` 等）：只读参考，不修改
-- **新平台**（`platform/` 目录）：正在实施中
-- **目标**：基于 AgentENV 架构，构建多用户 Agent 任务平台
+| | 现有实现（baseline） | 重构中的核心细节 |
+|---|---|---|
+| 位置 | 根目录 `src/` `tests/` `scripts/` `guest/` `web/` | `platform/` |
+| 代码量 | 约 6.0 万行（src 2.5 万 + tests 2.3 万 + scripts 1.1 万） | 约 0.36 万行 |
+| 测试 | 154 个文件，717 条，`bun test ./tests` 约 18s | 21 条 |
+| 覆盖 | sandbox 隔离与 broker、microVM 生命周期、租约与调度、checkpoint 恢复、LLM gateway、MCP、计费、审计 | 认证、Run 生命周期、准入与排队 |
+| 状态 | 可运行，跑绿 | Phase 1 完成，Phase 2+ 未开始 |
 
-**旧项目说明**：见 [README.old.md](./README.old.md)
+**根目录那套才是这个项目的主体。** `platform/` 不是它的替代品，也不是"从零重建"：
+它按 `AGENTS.md` 的验证纪律（先写失败测试、再实现、数字必须可复现），把**核心细节重新推导一遍**，
+参考对象是根目录的现有实现和外部项目。目的是让这些细节变成"能讲清楚、能辩护"的东西，
+而不是躺在 6 万行代码里没人讲得清。
+
+---
+
+## ⚠️ 协作边界
+
+- **现有实现（baseline）**（`src/`、`tests/`、`scripts/` 等）：默认只读。已实现、已部署，
+  不修改、不删除、不"迁移"。它的 `docs/` 是规格与台账，有测试在守护，同样只读。
+- **重构部分**（`platform/`）：按 `AGENTS.md` 的 T0–T4 分层验证，可改。
+- **不得把"baseline 有 X"当作"platform 已具备 X"**——反过来，写简历或面试时
+  **必须**说清楚哪些能力属于哪一套。
+
+**baseline 完整说明**：见 [README.baseline.md](./README.baseline.md)。
+
+**术语对照**：`AGENTS.md` / `CLAUDE.md` 里的「旧项目」= 本文档的「现有实现（baseline）」= 根目录那套代码。
 
 ---
 
@@ -23,9 +42,14 @@
 **请先阅读**：[DOCUMENTATION_INDEX.md](./DOCUMENTATION_INDEX.md)
 
 ### 核心文档（必读）
-- [AGENTS.md](./AGENTS.md) - 协作规范、验证标准、测试层级
-- [SPEC.md](./SPEC.md) - 需求规格（v0.1）
-- [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) - 分阶段实施计划
+- [DOCUMENTATION_INDEX.md](./DOCUMENTATION_INDEX.md) - **文档索引**：两套系统、三条阅读路径、修改政策
+- [AGENTS.md](./AGENTS.md) - 协作规范、验证标准、测试层级（T0–T4）
+- [SPEC.md](./SPEC.md) - 需求规格（v0.1），唯一需求来源
+- [platform/docs/decisions/](./platform/docs/decisions/) - 现行 ADR-001…005（阶段计划以此为准）
+
+### 已实现系统的台账与接入
+- VM 启动加速的**持续台账**（每条优化的背景/机制/实测/代价/提交）见 `docs/vm-startup-optimizations.zh-CN.md`。
+- MCP 工具接入（Phase 4，§9.8 v1.4）见 `.env.example` 的 `HARNESS_MCP_SERVERS`：stdio MCP server 的工具以 `mcp__<server>__<tool>` 暴露，调用仍经过 ToolGateway 的策略守卫、PREPARED 记账与审计；烟测脚本 `scripts/mcp-smoke.ts`。
 
 ### 技术调研
 - [AGENT_SANDBOX_ECOSYSTEM.md](./AGENT_SANDBOX_ECOSYSTEM.md) - 沙箱方案全景调研（10+ 方案对比）
@@ -76,20 +100,21 @@
    cat DOCUMENTATION_INDEX.md
    ```
 
-2. **进入新平台目录**
+2. **跑一遍看现状**
    ```bash
-   cd platform/
+   bun install && bun test ./tests     # baseline：717 条
+   cd platform && bun install && bun test && bun run demo
    ```
 
 3. **阅读启动提示词**
    ```bash
-   cat START_NEW_CONVERSATION.md
+   cat platform/START_NEW_CONVERSATION.md
    ```
 
 4. **开始实施**（在新的 Claude 对话中）
-   - 复制 `START_NEW_CONVERSATION.md` 内容
+   - 复制 `platform/START_NEW_CONVERSATION.md` 内容
    - 粘贴到新对话
-   - 开始 Phase 1 实施
+   - 它会先复述当前阶段和下一条链路的第一个失败测试，等你确认再动手
 
 ### 对于查看旧代码
 
@@ -99,8 +124,8 @@
 # 查看旧代码结构
 tree -L 2 src/
 
-# 阅读旧 README
-cat README.old.md
+# 阅读 baseline 的原始说明（核心能力 / 快速开始 / env）
+cat README.baseline.md
 ```
 
 ---
@@ -117,7 +142,7 @@ cat README.old.md
 | Phase 5 | ⏳ 待开始 | 生产部署 |
 | Phase 6 | ⏳ 待开始 | 评测 |
 
-详见 [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)（已废弃，以 `platform/docs/decisions/ADR-*.md` 为准）
+阶段计划以 `platform/docs/decisions/ADR-*.md` 为准。
 
 ---
 
@@ -154,37 +179,40 @@ bun run bench:admission
 
 ```
 .
-├── DOCUMENTATION_INDEX.md   # 文档索引（入口）
-├── AGENTS.md               # 协作规范
-├── SPEC.md                 # 需求规格
-├── IMPLEMENTATION_PLAN.md  # 实施计划
-├── AGENT_SANDBOX_ECOSYSTEM.md  # 技术调研
+├── DOCUMENTATION_INDEX.md      # 文档索引（入口）
+├── README.baseline.md          # 现有实现的原始说明
+├── AGENTS.md                   # 协作规范
+├── SPEC.md                     # 需求规格
+├── AGENT_SANDBOX_ECOSYSTEM.md  # 沙箱方案调研
 │
-├── platform/               # 新平台代码（实施中）
-│   ├── src/               # 源码
-│   ├── tests/             # 测试
-│   └── docs/decisions/    # ADR 决策记录
+├── platform/                   # 重构中的核心细节（可改）
+│   ├── src/                    # 源码
+│   ├── tests/                  # 测试
+│   ├── scripts/                # demo / bench
+│   ├── START_NEW_CONVERSATION.md
+│   └── docs/                   # ADR / implementation / issues / evidence
 │
-├── src/                   # 旧代码（只读参考）
-├── tests/                 # 旧测试
-├── scripts/               # 旧脚本
-├── docs/                  # 旧文档
-└── docs/archive/          # 归档文档
+├── src/                        # 现有实现（baseline，只读）
+├── tests/                      # 现有实现测试（717 条）
+├── scripts/                    # 现有实现脚本
+├── docs/                       # 现有实现的规格与台账（只读，有测试守护）
+└── docs/archive/               # 归档与学习材料（只读）
 ```
 
 ---
 
-## 📖 旧项目说明
+## 📖 现有实现（baseline）说明
 
 命名保留历史原因：M4 起平台不再观测 VRAM/GPU（模型服务在平台外），当前形态是「外部模型 + 单机多用户宿主层」。
 
-**旧项目定位**：个人 / 小私有部署的裁剪版，不是 Grok/Manus 式完整平台。
+**定位**：个人 / 小私有部署的裁剪版，不是 Grok/Manus 式完整平台。
 
-**旧技术栈**：Bun + TypeScript + SQLite；jailer + Firecracker microVM（生产）或 Docker/runsc（开发）。
+**技术栈**：Bun + TypeScript + SQLite；jailer + Firecracker microVM（生产）或 Docker/runsc（开发）。
 
-**旧文档**：已归档到 `docs/archive/`，详见 [docs/archive/README.md](./docs/archive/README.md)
+**文档**：规格与台账在 `docs/`（只读，有测试守护）；归档与学习材料在 `docs/archive/`，
+详见 [docs/archive/README.md](./docs/archive/README.md)
 
-**旧 README**：[README.old.md](./README.old.md)
+**baseline 原始说明**：[README.baseline.md](./README.baseline.md)
 
 ---
 
@@ -194,7 +222,7 @@ bun run bench:admission
 
 1. **验证驱动**：一次只做一条可验证链路（实现 + 测试 + 验证）
 2. **测试层级**：完成必须声明 T0-T4 层级
-3. **代码边界**：旧代码只读，新代码放 `platform/`
+3. **代码边界**：baseline 只读，新代码放 `platform/`
 4. **决策记录**：关键决策写 ADR 到 `platform/docs/decisions/`
 
 ---
