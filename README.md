@@ -53,17 +53,15 @@
 - **Backend**：TypeScript + Bun
 - **Database**：SQLite
 - **Sandbox**：AgentENV (Firecracker microVM + 快照恢复)
-  - 冷启动：< 50ms
-  - 内存密度：9.6x 过载比
-  - 生产案例：Kimi K3（150万镜像）
 - **Agent Harness**：Pi SDK
 - **部署**：单机（开发 Docker 档 + 生产 Firecracker 档）
 
-**核心优势**：
-- 最快冷启动（< 50ms）
-- 增量快照（< 100ms）
-- 状态管理（依赖跨 Step 保留）
-- 单机友好（32GB 内存支持 20-30 并发 sandbox）
+**AgentENV 宣称的能力（第三方数字，不是本项目的实测结果）**：
+- 冷启动 < 50ms
+- 增量快照 < 100ms
+
+> ⚠️ 以上是 AgentENV 官方 benchmark，本项目**尚未**在 T3 上复现。面试时不得当成自己的成果陈述，
+> 只能说"我按这些数字做了选型，复现计划见 `platform/docs/decisions/ADR-001-use-agentenv-architecture.md`"。
 
 详见：[platform/docs/decisions/ADR-001-use-agentenv-architecture.md](./platform/docs/decisions/ADR-001-use-agentenv-architecture.md)
 
@@ -112,14 +110,43 @@ cat README.old.md
 | 阶段 | 状态 | 任务 |
 |------|------|------|
 | Phase 0 | ✅ 已完成 | 调研 + 决策 |
-| Phase 1 | 🚧 执行中 | 用户认证 + Run API |
+| Phase 1 | ✅ 已完成 | 用户认证 + Run API（T1） |
 | Phase 2 | ⏳ 待开始 | Harness 接入 |
 | Phase 3 | ⏳ 待开始 | Sandbox 集成 |
-| Phase 4 | ⏳ 待开始 | 调度器 |
+| Phase 4 | 🚧 MVP | 准入 / 排队 / 公平调度（单进程，T1） |
 | Phase 5 | ⏳ 待开始 | 生产部署 |
 | Phase 6 | ⏳ 待开始 | 评测 |
 
-详见 [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)
+详见 [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)（已废弃，以 `platform/docs/decisions/ADR-*.md` 为准）
+
+---
+
+## 📈 已实测数字（属于本项目，可复现）
+
+采集命令与原始输出见 `platform/docs/implementation/evidence/`。
+
+| 指标 | 值 | 采集命令 |
+|------|----|---------|
+| 突发 32 次提交，4 执行槽位 | 接单 20 / 拒绝 12（全部 `GLOBAL_QUEUE_FULL`） | `bun run bench:admission` |
+| `Retry-After` | 恒为 1 秒（合法整数秒） | 同上 |
+| 排队等待 | p50=403ms / p90=804ms / p99=805ms / max=805ms | 同上 |
+| 提交延迟 | p50=0.69ms / p90=4.05ms / p99=4.06ms | 同上 |
+| 公平性 | victim 等待 0ms；垄断者排队任务等待 302–928ms | 同上 |
+| 测试 | 21 条 T1 测试全绿 | `bun test` |
+
+**边界**：执行器是确定性 `sleep`，不接模型、不接 VM。这些数字只主张调度与准入机制，不主张 Harness/VM 能力（SPEC §7.8）。
+
+---
+
+## ▶️ 现在能跑什么
+
+```bash
+cd platform
+bun test              # 21 条 T1 测试（真实进程 + 真实 SQLite + 真实 HTTP）
+bun run typecheck
+bun run demo          # 端到端：注册 → 登录 → 提交 → 准入 429 → 调度 → 事件链
+bun run bench:admission
+```
 
 ---
 

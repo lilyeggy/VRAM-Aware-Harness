@@ -1,0 +1,65 @@
+{
+  "generatedAt": "2026-12-05T07:21:48.588Z",
+  "policy": {
+    "maxRunningGlobal": 4,
+    "maxRunningPerUser": 2,
+    "maxQueuedGlobal": 16,
+    "maxQueuedPerUser": 6
+  },
+  "experimentARunMs": 200,
+  "experimentBRunMs": 300,
+  "experimentA": {
+    "totalSubmissions": 32,
+    "admitted": 20,
+    "rejected429": 12,
+    "rejectCodes": {
+      "GLOBAL_QUEUE_FULL": 12
+    },
+    "retryAfterValuesSec": [
+      1
+    ],
+    "queueWaitMs": {
+      "n": 20,
+      "p50": 403,
+      "p90": 804,
+      "p99": 805,
+      "max": 805,
+      "samples": [
+        1,
+        1,
+        0,
+        0,
+        200,
+        201,
+        201,
+        202,
+        401,
+        403,
+        404,
+        405,
+        602,
+        603,
+        603,
+        603,
+        802,
+        804,
+        805,
+        805
+      ]
+    },
+    "submitLatencyMs": {
+      "n": 32,
+      "p50": 0.6877429999999549,
+      "p90": 4.046897000000001,
+      "p99": 4.058745999999985,
+      "max": 4.058745999999985
+    }
+  },
+  "experimentB": {
+    "flooderAdmitted": 8,
+    "flooderRejected429": 4,
+    "victimWaitMs": 0,
+    "flooderFirstQueuedWaitMs": 302,
+    "flooderMaxWaitMs": 928
+  }
+}
