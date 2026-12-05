@@ -28,6 +28,11 @@ jobs:
       - name: Unit / integration tests
         run: bun test ./tests
 
+      # 规则守卫：把 AGENTS.md / CLAUDE.md 里可机械判定的条文变成检查。
+      # 这些守卫失败时，要改的是代码或记录，不是去放宽文档。
+      - name: Rule guards (boundaries / secrets / records / tiers / ADR / evidence / SPEC ids)
+        run: bun run guard
+
       - name: Platform concurrency soak
         run: bun run scripts/platform-soak.ts
 

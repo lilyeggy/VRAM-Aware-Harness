@@ -57,7 +57,7 @@
 ### 实施相关
 - [platform/](./platform/) - 新平台代码
 - [platform/docs/decisions/](./platform/docs/decisions/) - ADR 决策记录
-- [platform/START_NEW_CONVERSATION.md](./platform/START_NEW_CONVERSATION.md) - 新对话启动提示词
+- [AUDIT.md](./AUDIT.md) - agent-facing 文本审计：哪些规则已变成守卫、哪些必须靠人判断
 
 ---
 
@@ -106,15 +106,14 @@
    cd platform && bun install && bun test && bun run demo
    ```
 
-3. **阅读启动提示词**
+3. **跑一遍规则守卫**
    ```bash
-   cat platform/START_NEW_CONVERSATION.md
+   bun run guard    # 边界/密钥/记录/测试层级/ADR/证据/SPEC 编号
    ```
 
-4. **开始实施**（在新的 Claude 对话中）
-   - 复制 `platform/START_NEW_CONVERSATION.md` 内容
-   - 粘贴到新对话
-   - 它会先复述当前阶段和下一条链路的第一个失败测试，等你确认再动手
+4. **开始实施**
+   - 规则分工：可机械判定的在 `bun run guard`，判断类在 [`AGENTS.md`](./AGENTS.md)
+   - 让 AI 先复述当前阶段和下一条链路的第一个失败测试，等你确认再动手
 
 ### 对于查看旧代码
 
@@ -189,7 +188,6 @@ bun run bench:admission
 │   ├── src/                    # 源码
 │   ├── tests/                  # 测试
 │   ├── scripts/                # demo / bench
-│   ├── START_NEW_CONVERSATION.md
 │   └── docs/                   # ADR / implementation / issues / evidence
 │
 ├── src/                        # 现有实现（baseline，只读）

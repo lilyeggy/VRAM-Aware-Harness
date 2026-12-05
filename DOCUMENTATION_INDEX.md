@@ -57,7 +57,7 @@
 2. [`platform/docs/decisions/`](platform/docs/decisions/) — ADR-001…005，含被否掉的替代方案
 3. [`platform/docs/implementation/2026-12-05.md`](platform/docs/implementation/2026-12-05.md) — 最近一次交付
 4. [`platform/docs/issues/2026-12-05.md`](platform/docs/issues/2026-12-05.md) — 最近一次踩坑
-5. [`platform/START_NEW_CONVERSATION.md`](platform/START_NEW_CONVERSATION.md) — 开新对话时的启动提示词
+5. `bun run guard` — 规则守卫会告诉你边界、记录、层级、证据是否合规；比任何启动提示词可靠
 
 ---
 
