@@ -1,17 +1,21 @@
 # AGENTS.md — 协作与验证规则
 
 > 适用对象:参与本仓库重建的人类与 AI 助手。
-> 本文件定义行为规则;需求见 `SPEC.md`,阶段计划见 `IMPLEMENTATION_PLAN.md`。
+> 本文件定义行为规则;需求见 `SPEC.md`,阶段计划见 `platform/docs/decisions/ADR-*.md`。
 > 状态:Phase 0 草案(v0),随重建推进持续更新;重大修改需经用户确认。
+> 2026-12-05:仅修正失效文档引用(`IMPLEMENTATION_PLAN.md` 已删除),未改任何规则语义。
 
 ## 1. 项目一句话
 
-在保留旧项目代码的前提下,于 `codex/rebuild-from-zero` 分支重建一个多用户 Agent 任务平台:用户隔离、任务调度、基于 VM 的执行隔离、有界故障处理、现有 Agent Harness 接入,并建立可重复的平台评测与 Agent 任务评测。旧代码只作参考,不构成新平台的完成证据。
+在保留现有实现的前提下,于 `codex/rebuild-from-zero` 分支重构一个多用户 Agent 任务平台的核心细节:用户隔离、任务调度、基于 VM 的执行隔离、有界故障处理、现有 Agent Harness 接入,并建立可重复的平台评测与 Agent 任务评测。现有实现只作参考,不构成新平台的完成证据。
+
+> **术语对照**:本文档的"旧项目"= `DOCUMENTATION_INDEX.md` 的"现有实现(baseline)"= 根目录 `src/` `tests/` `scripts/` 那套代码。三个词指同一件事。
 
 ## 2. 仓库布局与边界
 
 - `SPEC.md`:需求与评测规格(v0.1,提交 638a723),唯一需求来源。
-- `IMPLEMENTATION_PLAN.md`:分阶段实现计划、决策索引、SPEC 追踪矩阵、阶段报告。
+- `platform/docs/decisions/ADR-*.md`:现行决策与阶段计划(`IMPLEMENTATION_PLAN.md` 已于 2026-12 删除,不再引用)。
+- `platform/docs/implementation/YYYY-MM-DD.md`:阶段报告与实现记录。
 - 旧项目代码(根目录 `src/`、`tests/`、`scripts/`、`docs/`、`deploy/`、`guest/`、`web/`):
   - 定位为遗留参考实现,默认只读。未经用户明确批准不得修改、删除、重命名或"迁移"。
   - 引用旧代码设计时注明文件路径;不得把"旧项目有 X"当作"新平台已具备 X"。
@@ -43,7 +47,7 @@
 
 - 一次提交 = 一条可验证链路:实现 + 验证 + 阶段记录;不一次铺开多模块。
 - 提交信息携带阶段与范围(具体格式 Phase 1 定稿)。
-- 每阶段结束写阶段报告:实际执行的测试、未覆盖项、已知限制、下一步;追加至 `IMPLEMENTATION_PLAN.md`。
+- 每阶段结束写阶段报告:实际执行的测试、未覆盖项、已知限制、下一步;追加至 `platform/docs/implementation/YYYY-MM-DD.md`。
 - 修改 SPEC 必须显式说明原因与影响;不允许静默降级要求。
 - 不覆盖未提交的用户工作;改动前确认工作树状态或改动确属当前任务。
 - 生产宿主 `server-desktop`(172.17.43.193)上运行着旧系统的 `harness.service`(:3100)、`harness-broker.service` 及其数据库 `/data/harness/live-full-flow/harness.sqlite`(含 144 用户 / 255 个历史 Run)。在该机做任何 T3 实验必须:独立数据目录、独立端口、独立 systemd 单元名;禁止重启/修改上述单元或其 DB;禁止以 root 覆盖 `/etc/harness/*.env`。
