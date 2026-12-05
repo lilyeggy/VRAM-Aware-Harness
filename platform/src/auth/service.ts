@@ -55,7 +55,28 @@ export const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
  *    不变量：数据库中只允许存储此摘要，绝不存储明文 token。
  */
 export function hashToken(plaintextToken: string): string {
-  throw new Error(`TODO: implement hashToken (received length=${plaintextToken.length})`);
+  // 为什么用 SHA-256 而不是 Argon2：
+  // 令牌是 256-bit 加密随机数，攻击者无法做字典/爆破，慢哈希带来的抗爆破收益为零，
+  // 反而让每次请求鉴权都付出 Argon2 的毫秒级 CPU。密码是人选的、熵低，才需要 Argon2id。
+  return new Bun.CryptoHasher("sha256").update(plaintextToken).digest("hex");
+}
+
+/** SQLite UNIQUE 约束冲突判定（不靠错误码，SQLite 只给文本）。 */
+function isUniqueViolation(err: unknown): boolean {
+  return err instanceof Error && /UNIQUE constraint failed/i.test(err.message);
+}
+
+interface UserRow {
+  readonly id: string;
+  readonly email: string;
+  readonly password_hash: string;
+  readonly role: UserRole;
+  readonly created_at: number;
+}
+
+function toPublicUser(row: UserRow): PublicUser {
+  // 白名单投影：新增列不会自动泄漏，password_hash 物理上不可能出现在响应里。
+  return { id: row.id, email: row.email, role: row.role, createdAt: row.created_at };
 }
 
 /**
